@@ -1,8 +1,8 @@
 use rustix::fd::AsFd;
+use shared::fmt_lite::StringOnStack;
 use shared::io::write_stderr;
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
-use shared::fmt_lite::StringOnStack;
 use wllib::protocols::{
   wl_compositor, wl_shm, wl_shm_pool, wl_surface, zwlr_layer_shell_v1, zwlr_layer_surface_v1,
 };
@@ -39,6 +39,7 @@ pub struct Output {
 // config
 pub struct Config {
   pub image_path: StringOnStack<256>,
+  pub command: StringOnStack<512>,
   pub namespace: StringOnStack<256>,
   pub fill: bool,
 }
@@ -47,6 +48,7 @@ impl Default for Config {
   fn default() -> Self {
     Self {
       image_path: StringOnStack::new(),
+      command: StringOnStack::new(),
       namespace: *StringOnStack::new().push("wallpaper"),
       fill: false,
     }

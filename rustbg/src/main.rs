@@ -16,7 +16,9 @@ use crate::error::AppError;
 use crate::state::{Config, State};
 
 fn write_usage() -> c_int {
-  write_stderr("Usage: rustbg [-f | --fill] [-n | --namespace <name>] <image path>\n");
+  write_stderr(
+    "Usage: rustbg [-f | --fill] [-n | --namespace <name>] (-c | --command <cmd> | <image path>)\n",
+  );
   1
 }
 
@@ -46,6 +48,19 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
         config.namespace.clear();
         config.namespace.push(namespace);
       }
+      Arg::Short('c') | Arg::Long("command") => {
+        let Some(command) = parser.next_val() else {
+          write_stderr("[rustbg] no command provided.\n");
+          return write_usage();
+        };
+        config.command.clear();
+        config.command.push(command);
+        // StringOnStack truncates, running half a command would be bad
+        if config.command.len() != command.len() {
+          write_stderr("[rustbg] command too long (max 511 bytes).\n");
+          return 1;
+        }
+      }
       Arg::Value(path) => {
         config.image_path.push(path);
       }
@@ -53,12 +68,12 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     }
   }
 
-  if config.image_path.is_empty() {
-    write_stderr("[rustbg] no image path supplied\n");
+  if config.image_path.is_empty() && config.command.is_empty() {
+    write_stderr("[rustbg] no image path or command supplied\n");
     return write_usage();
   }
 
-  if access(config.image_path.as_c_str(), Access::EXISTS).is_err() {
+  if config.command.is_empty() && access(config.image_path.as_c_str(), Access::EXISTS).is_err() {
     write_stderr("[rustbg] cannot open image file.\n");
     return write_usage();
   }

@@ -7,10 +7,10 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::{Pid, WaitOptions, waitpid};
 use rustix::stdio;
 use shared::exit;
+use shared::fmt_lite::StringOnStack;
 use shared::signal::{SIG_DFL, SIGPIPE, signal};
 use shared::syscall::{Fork, execvp, fork};
 use wllib::error::SysResultExt;
-use shared::fmt_lite::StringOnStack;
 
 use crate::error::AppError;
 use crate::state::Config;
@@ -77,7 +77,6 @@ fn exec_and_read<const N: usize>(
   Ok(())
 }
 
-#[cfg(feature = "ffmpeg")]
 fn run_ffmpeg(
   out_width: u32,
   out_height: u32,
@@ -128,32 +127,59 @@ fn run_ffmpeg(
   exec_and_read(argv, buffer)
 }
 
-#[cfg(not(feature = "ffmpeg"))]
-fn run_dump_bgra(
+// expand `{w}`, `{h}`, `{mode}` (fit|fill) and `{path}` (gets shell-quoted) in the command
+// template. unknown `{...}` sequences are passed through so shell syntax like `${var}` or
+// `{a,b}` works.
+fn expand_command(template: &str, w: u32, h: u32, fill: bool, path: &str) -> StringOnStack<1024> {
+  let mut out = StringOnStack::<1024>::new();
+  let mut rest = template;
+  while let Some(open) = rest.find('{') {
+    let (before, tail) = rest.split_at_checked(open).unwrap_or((rest, ""));
+    out.push(before);
+    let Some(close) = tail.find('}') else {
+      out.push(tail);
+      return out;
+    };
+    let (token, after) = tail.split_at_checked(close + 1).unwrap_or((tail, ""));
+    match token {
+      "{w}" => out.push(w),
+      "{h}" => out.push(h),
+      "{mode}" => out.push(if fill { "fill" } else { "fit" }),
+      "{path}" => {
+        // single-quote for the shell so paths with spaces/quotes work
+        out.push("'");
+        let mut parts = path.split('\'');
+        if let Some(first) = parts.next() {
+          out.push(first);
+        }
+        for part in parts {
+          out.push("'\\''").push(part);
+        }
+        out.push("'")
+      }
+      other => out.push(other),
+    };
+    rest = after;
+  }
+  out.push(rest);
+  out
+}
+
+// run a command via `sh -c`. it must write exactly `w * h * 4` bytes of BGRA data to stdout
+fn run_custom(
   out_width: u32,
   out_height: u32,
   buffer: &mut [u8],
-  fill: bool,
-  path: StringOnStack<256>,
+  config: &Config,
 ) -> Result<(), AppError> {
-  let mut dim_str = StringOnStack::<21>::new();
-  dim_str.push(out_width).push("x").push(out_height);
-  let mut mode_str = StringOnStack::<5>::new();
-  if fill {
-    mode_str.push("fill");
-  } else {
-    mode_str.push("fit");
-  }
-
-  // build dump-bgra argument vector: scale image to raw bgra pixels and stream to stdout
-  let argv: [*const c_char; 6] = [
-    c"dump-bgra".as_ptr(),
-    dim_str.as_ptr(),
-    mode_str.as_ptr(),
-    path.as_ptr(),
-    c"-".as_ptr(),
-    ptr::null(),
-  ];
+  let cmd = expand_command(
+    config.command.as_str(),
+    out_width,
+    out_height,
+    config.fill,
+    config.image_path.as_str(),
+  );
+  let argv: [*const c_char; 4] = [c"sh".as_ptr(), c"-c".as_ptr(), cmd.as_ptr(), ptr::null()];
   exec_and_read(argv, buffer)
 }
 
@@ -163,16 +189,12 @@ pub fn load_and_scale(
   buffer: &mut [u8],
   config: &Config,
 ) -> Result<(), AppError> {
+  if !config.command.is_empty() {
+    return run_custom(out_width, out_height, buffer, config);
+  }
+
   let path = config.image_path;
   let fill = config.fill;
 
-  #[cfg(not(feature = "ffmpeg"))]
-  {
-    run_dump_bgra(out_width, out_height, buffer, fill, path)
-  }
-
-  #[cfg(feature = "ffmpeg")]
-  {
-    run_ffmpeg(out_width, out_height, buffer, fill, path)
-  }
+  run_ffmpeg(out_width, out_height, buffer, fill, path)
 }

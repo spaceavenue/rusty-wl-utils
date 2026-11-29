@@ -7,7 +7,3 @@ edition.workspace = true
 rustix = { workspace = true, features = ["fs", "mm", "pipe", "process", "stdio"] }
 wllib = { workspace = true }
 shared = { workspace = true }
-
-[features]
-default = []
-ffmpeg = []
