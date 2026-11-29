@@ -80,7 +80,7 @@ fn exec_and_read<const N: usize>(
         drop(devnull);
       }
 
-      unsafe { execvp(argv[0], argv.as_ptr()) };
+      let _ = unsafe { execvp(argv[0], argv.as_ptr()) };
       // if execvp failed, kill child >:)
       exit::exit(1);
     }

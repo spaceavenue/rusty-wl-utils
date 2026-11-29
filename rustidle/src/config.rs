@@ -73,24 +73,22 @@ impl Config {
   // fork and exec the command described by `offsets`. `SIGCHLD` is set to `SIG_IGN` at startup, so
   // the kernel reaps the child automatically.
   pub fn spawn(&self, offset: usize) -> Result<(), AppError> {
-    unsafe {
-      let fork_res = fork().syserr("fork")?;
-      match fork_res {
-        Fork::Child => {
-          // an ignored SIGCHLD survives exec and would break commands that wait on children
-          let _ = signal(SIGCHLD, SIG_DFL);
-          let argv = [
-            c"sh".as_ptr(),
-            c"-c".as_ptr(),
-            self.raw.as_ptr().add(offset).cast(),
-            ptr::null(),
-          ];
-          execvp(argv[0], argv.as_ptr());
-          // only reached if execvp fails
-          exit::exit(1);
-        }
-        Fork::Parent(_) => {}
+    let fork_res = fork().syserr("fork")?;
+    match fork_res {
+      Fork::Child => {
+        // an ignored SIGCHLD survives exec and would break commands that wait on children
+        let _ = unsafe { signal(SIGCHLD, SIG_DFL) };
+        let argv = [
+          c"sh".as_ptr(),
+          c"-c".as_ptr(),
+          unsafe { self.raw.as_ptr().add(offset) }.cast(),
+          ptr::null(),
+        ];
+        let _ = unsafe { execvp(argv[0], argv.as_ptr()) };
+        // only reached if execvp fails
+        exit::exit(1);
       }
+      Fork::Parent(_) => {}
     }
     Ok(())
   }
