@@ -7,8 +7,9 @@ use core::{ptr, str};
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::{Errno, read};
 use wllib::error::WireError;
-use crate::fmt_lite::StringOnStack;
 use wllib::transport::{Connection, Io};
+
+use crate::fmt_lite::StringOnStack;
 
 const ENVIRON_BUF_SIZE: usize = 4096;
 

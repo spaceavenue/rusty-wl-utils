@@ -9,6 +9,7 @@ pub mod env;
 pub mod error;
 pub mod fmt_lite;
 pub mod io;
+pub mod registry;
 pub mod syscall;
 
 pub use daemon::{Daemon, daemon_runner};

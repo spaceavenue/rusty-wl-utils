@@ -7,15 +7,20 @@ pub enum AppError {
   Wire(WireError),
   // The compositor sent zwlr_gamma_control_v1::failed for one of our outputs.
   GammaControlFailed,
+  // zwlr_gamma_control_manager_v1 was not advertised.
+  MissingGlobal,
 }
 
 impl AppError {
   pub fn write_diagnostic(&self) {
     match self {
+      AppError::MissingGlobal => {
+        write_stderr("[rustemp] compositor does not support wlr-gamma-control\n")
+      }
       AppError::Wire(e) => write_wire_diagnostic("[rustemp]", e),
-      AppError::GammaControlFailed => write_stderr(
-        "[rustemp] gamma control failed (is another gamma client already running?)\n",
-      ),
+      AppError::GammaControlFailed => {
+        write_stderr("[rustemp] gamma control failed (is another gamma client already running?)\n")
+      }
     }
   }
 }

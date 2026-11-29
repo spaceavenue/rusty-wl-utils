@@ -14,11 +14,16 @@ pub enum AppError {
   Sys(SysError),
   // The image command produced fewer bytes than the expected (width * height * 4).
   ImageDecodeError,
+  // wl_compositor, wl_shm or zwlr_layer_shell_v1 was not advertised.
+  MissingGlobal,
 }
 
 impl AppError {
   pub fn write_diagnostic(&self) {
     match self {
+      AppError::MissingGlobal => {
+        io::write_stderr("[rustbg] compositor lacks wl_compositor, wl_shm or wlr-layer-shell\n")
+      }
       AppError::Wire(e) => write_wire_diagnostic("[rustbg]", e),
       AppError::Sys(e) => write_sys_diagnostic("[rustbg]", e),
       AppError::ImageDecodeError => io::write_stderr(

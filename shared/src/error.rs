@@ -1,9 +1,9 @@
 //! Diagnostic logging and error rendering for applications.
 
 use wllib::error::{SysError, WireError};
-use crate::fmt_lite::StringOnStack;
 use wllib::transport::Connection;
 
+use crate::fmt_lite::StringOnStack;
 use crate::io::write_stderr;
 
 /// Write a wire error to stderr tagged with `prefix`.
