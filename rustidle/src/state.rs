@@ -43,6 +43,16 @@ impl State {
     }
   }
 
+  /// Check that needed globals were found after crawl.
+  pub fn require_globals(&self) -> Result<(), AppError> {
+    let g = &self.global;
+    if g.seat_id == 0 || g.idle_notifier_id == 0 {
+      return Err(AppError::MissingGlobal);
+    }
+
+    Ok(())
+  }
+
   /// Request idle notification objects for configured entries.
   pub fn create_notifications<const N: usize>(
     &mut self,

@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["fs", "mm", "pipe", "process", "stdio"] }
+rustix = { workspace = true, features = ["fs", "pipe", "process", "stdio"] }
 wllib = { workspace = true }
 shared = { workspace = true }

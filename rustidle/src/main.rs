@@ -18,7 +18,7 @@ use shared::cli::Arg::Value;
 use shared::cli::{ArgParser, get_args_iter};
 use shared::exit::die;
 use shared::io::write_stderr;
-use shared::signal::{KernelSigaction, sigaction, signal};
+use shared::signal::{KernelSigaction, SIG_IGN, SIGCHLD, SIGUSR1, sigaction, signal};
 use wllib::dispatch::dispatch_pending;
 use wllib::error::WireError::ConnectionClosed;
 use wllib::error::{SysError, SysResultExt};
@@ -27,10 +27,6 @@ use wllib::registry::crawl;
 use crate::config::Config;
 use crate::error::AppError;
 use crate::state::State;
-
-const SIGCHLD: c_int = 17;
-const SIGUSR1: c_int = 10;
-const SIG_IGN: usize = 1;
 
 // write end of the self-pipe the SIGUSR1 handler writes to.
 static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -68,7 +64,7 @@ fn run(config_path: &str) -> Result<(), AppError> {
   WAKE_FD.store(wake_tx.as_raw_fd(), Ordering::Relaxed);
   unsafe {
     let act = KernelSigaction::new(handle_sigusr1 as *const () as usize, 0);
-    if sigaction(SIGUSR1, &act, ptr::null_mut()).is_err() {
+    if sigaction(SIGUSR1, &raw const act, ptr::null_mut()).is_err() {
       die("[rustidle] failed to set action handler");
     }
   }
@@ -77,6 +73,7 @@ fn run(config_path: &str) -> Result<(), AppError> {
   let config = Config::load(config_path)?;
   let mut state = State::init(config);
   crawl(&mut conn, &mut state)?;
+  state.require_globals()?;
 
   state.create_notifications(&mut conn)?;
   let mut suspended = false;

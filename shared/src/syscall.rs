@@ -110,6 +110,7 @@ pub fn fork() -> Result<Fork, Errno> {
 /// # SAFETY:
 /// `path` must point to a null-terminated C string.
 /// `argv` and `envp` must point to null-terminated arrays of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execve(
   path: *const c_char,
   argv: *const *const c_char,
@@ -141,6 +142,7 @@ pub unsafe fn execve(
 /// # Safety
 /// `path` must point to a null-terminated C string.
 /// `argv` must point to a null-terminated array of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execvp(path: *const c_char, argv: *const *const c_char) -> Errno {
   unsafe { search_path_and_exec(path, argv, get_envp()) }
 }
@@ -151,6 +153,7 @@ pub unsafe fn execvp(path: *const c_char, argv: *const *const c_char) -> Errno {
 /// # Safety
 /// `path` must point to a null-terminated C string.
 /// `argv` must point to a null-terminated array of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execvpe(
   path: *const c_char,
   argv: *const *const c_char,
@@ -231,6 +234,7 @@ pub mod signal {
 
   impl KernelSigaction {
     /// Construct a generic signal action.
+    #[must_use]
     pub fn new(handler: usize, flags: usize) -> Self {
       #[cfg(target_arch = "x86_64")]
       let (sa_flags, sa_restorer) = if handler == SIG_DFL || handler == SIG_IGN {
@@ -278,6 +282,6 @@ pub mod signal {
   /// Wrapper for sigaction call with `SA_RESTART` set.
   pub unsafe fn signal(sig: i32, handler: usize) -> Result<(), Errno> {
     let act = KernelSigaction::new(handler, SA_RESTART);
-    unsafe { sigaction(sig, &act, ptr::null_mut()) }
+    unsafe { sigaction(sig, &raw const act, ptr::null_mut()) }
   }
 }

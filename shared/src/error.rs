@@ -43,10 +43,10 @@ pub fn write_wire_diagnostic(prefix: &str, err: &WireError) {
         wllib::wire::MessageError::Truncated => write_stderr("truncated message\n"),
         wllib::wire::MessageError::BadString => write_stderr("malformed string argument\n"),
         wllib::wire::MessageError::TrailingData => {
-          write_stderr("unconsumed trailing message bytes\n")
+          write_stderr("unconsumed trailing message bytes\n");
         }
         wllib::wire::MessageError::Overflow => write_stderr("message writer buffer overflow\n"),
-      };
+      }
     }
     WireError::MessageTooLarge => {
       write_stderr(prefix);

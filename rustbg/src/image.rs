@@ -1,9 +1,9 @@
 use core::ffi::c_char;
 use core::ptr;
 
-use rustix::fs::{Mode, OFlags, open};
-use rustix::io::read;
-use rustix::pipe::{PipeFlags, pipe_with};
+use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::fs::{MemfdFlags, Mode, OFlags, ftruncate, memfd_create, open};
+use rustix::pipe::{PipeFlags, SpliceFlags, pipe_with, splice};
 use rustix::process::{Pid, WaitOptions, waitpid};
 use rustix::stdio;
 use shared::exit;
@@ -27,6 +27,26 @@ const FFMPEG_FILL: &str = "
   -f rawvideo -pix_fmt bgra -
 ";
 
+// create a memory-backed file, aka memfd, containing the scaled bgra pixel data and return its file
+// descriptor to the compositor.
+pub fn get_image_fd(out_width: u32, out_height: u32, config: &Config) -> Result<OwnedFd, AppError> {
+  let stride = out_width * 4; // 4 bytes per pixel (BGRA)
+  let size = (stride * out_height) as usize;
+
+  // create an anonymous, in-memory file.
+  let fd = memfd_create(
+    c"rustbg-wayland-shm",
+    MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
+  )
+  .syserr("memfd_create")?;
+
+  // set the file's size equal to our output size
+  ftruncate(&fd, size as u64).syserr("ftruncate")?;
+
+  load_and_scale(out_width, out_height, fd.as_fd(), size, config)?;
+  Ok(fd)
+}
+
 // this was a bit hard to follow so im documenting for my own reference
 // we:
 // 1. create a unix pipe
@@ -35,7 +55,8 @@ const FFMPEG_FILL: &str = "
 // 4. then read the raw bgra pixels from our read end, directly into the mmap_slice
 fn exec_and_read<const N: usize>(
   argv: [*const c_char; N],
-  buffer: &mut [u8],
+  out: BorrowedFd<'_>,
+  size: usize,
 ) -> Result<(), AppError> {
   // create an unidirectional pipe to read data from child process
   // O_CLOEXEC closes the read/write ends in any other spawned children
@@ -69,19 +90,27 @@ fn exec_and_read<const N: usize>(
       drop(write_fd);
 
       let mut offset = 0usize;
-      while offset < buffer.len() {
-        let remaining = read(&read_fd, &mut buffer[offset..]).syserr("read")?;
-        if remaining == 0 {
+      while offset < size {
+        let moved = splice(
+          &read_fd,
+          None,
+          out,
+          None,
+          size - offset,
+          SpliceFlags::empty(),
+        )
+        .syserr("splice")?;
+        if moved == 0 {
           break;
         }
-        offset += remaining;
+        offset += moved;
       }
 
       drop(read_fd);
       let pid = Pid::from_raw(pid as i32);
       waitpid(pid, WaitOptions::empty()).syserr("waitpid")?;
 
-      if offset != buffer.len() {
+      if offset != size {
         return Err(AppError::ImageDecodeError);
       }
     }
@@ -132,7 +161,8 @@ fn run_command(
   template: &str,
   out_width: u32,
   out_height: u32,
-  buffer: &mut [u8],
+  out: BorrowedFd<'_>,
+  size: usize,
   config: &Config,
 ) -> Result<(), AppError> {
   let cmd = expand_command(
@@ -143,20 +173,21 @@ fn run_command(
     config.image_path.as_str(),
   );
   let argv: [*const c_char; 4] = [c"sh".as_ptr(), c"-c".as_ptr(), cmd.as_ptr(), ptr::null()];
-  exec_and_read(argv, buffer)
+  exec_and_read(argv, out, size)
 }
 
-pub fn load_and_scale(
+fn load_and_scale(
   out_width: u32,
   out_height: u32,
-  buffer: &mut [u8],
+  out: BorrowedFd<'_>,
+  size: usize,
   config: &Config,
 ) -> Result<(), AppError> {
   let cmd = config.command;
   if !cmd.is_empty() {
-    return run_command(cmd.as_str(), out_width, out_height, buffer, config);
+    return run_command(cmd.as_str(), out_width, out_height, out, size, config);
   }
 
   let template = if config.fill { FFMPEG_FILL } else { FFMPEG_FIT };
-  run_command(template, out_width, out_height, buffer, config)
+  run_command(template, out_width, out_height, out, size, config)
 }

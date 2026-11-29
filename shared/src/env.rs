@@ -122,7 +122,7 @@ fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> E
 
 /// Resolves the Wayland socket path by checking `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
 /// Returns `false` if a needed variable is missing or the path would not fit.
-pub fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
+fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
   let mut display = StringOnStack::<128>::new();
   let display_str = match get_env("WAYLAND_DISPLAY", &mut display) {
     EnvLookup::Found => display.as_str(),

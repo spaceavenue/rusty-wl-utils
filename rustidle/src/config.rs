@@ -22,6 +22,7 @@ use core::{array, ptr};
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::read;
 use shared::exit;
+use shared::signal::{SIG_DFL, SIGCHLD, signal};
 use shared::syscall::{Fork, execvp, fork};
 use wllib::error::SysResultExt;
 
@@ -76,6 +77,8 @@ impl Config {
       let fork_res = fork().syserr("fork")?;
       match fork_res {
         Fork::Child => {
+          // an ignored SIGCHLD survives exec and would break commands that wait on children
+          let _ = signal(SIGCHLD, SIG_DFL);
           let argv = [
             c"sh".as_ptr(),
             c"-c".as_ptr(),

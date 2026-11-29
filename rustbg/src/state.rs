@@ -14,7 +14,7 @@ use wllib::transport::{Connection, Ctx};
 use wllib::wire::{Message, Writer};
 
 use crate::error::AppError;
-use crate::shm;
+use crate::image;
 
 const MAX_OUTPUTS: usize = 8;
 const WL_BUFFER_DESTROY: u16 = 0;
@@ -39,6 +39,7 @@ pub struct Output {
   pub wl_surface_id: u32,
   pub layer_surface_id: u32,
   pub buffer_id: u32,
+  pub size: (u32, u32),
 }
 
 // config
@@ -48,6 +49,7 @@ pub struct Config {
   pub namespace: StringOnStack<256>,
   pub fill: bool,
 }
+
 // default config
 impl Default for Config {
   fn default() -> Self {
@@ -66,6 +68,7 @@ pub struct State {
   pub config: Config,
   pub fatal: Option<AppError>,
 }
+
 impl State {
   #[must_use]
   pub fn init(config: Config) -> Self {
@@ -165,6 +168,7 @@ impl State {
     out.layer_surface_id = 0;
     out.wl_surface_id = 0;
     out.buffer_id = 0;
+    out.size = (0, 0);
     Ok(())
   }
 
@@ -209,12 +213,18 @@ impl State {
     cx.send(w_ack.u32(serial).finish()?, &[])?;
 
     if width == 0 || height == 0 {
-      // FIXME: needs new error type.
-      return Err(AppError::ImageDecodeError);
+      return Err(AppError::InvalidOutputDimension);
+    }
+
+    // the attached buffer already has this size, committing applies the ack
+    if out.size == (width, height) {
+      let mut w_commit = Writer::<8>::new(out.wl_surface_id, wl_surface::request::COMMIT);
+      cx.send(w_commit.finish()?, &[])?;
+      return Ok(());
     }
 
     // get the fd containing the scaled image data
-    let fd = shm::get_image_fd(width, height, config)?;
+    let fd = image::get_image_fd(width, height, config)?;
 
     let pool_id = cx.alloc()?;
     let buffer_id = cx.alloc()?;
@@ -259,6 +269,8 @@ impl State {
     // commit the state changes to the surface
     let mut w_commit = Writer::<8>::new(wl_surface_id, wl_surface::request::COMMIT);
     cx.send(w_commit.finish()?, &[])?;
+
+    out.size = (width, height);
 
     Ok(())
   }

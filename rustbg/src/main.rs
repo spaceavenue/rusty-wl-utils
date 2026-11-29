@@ -2,8 +2,7 @@
 #![no_main]
 
 pub mod error;
-pub mod image_load;
-pub mod shm;
+pub mod image;
 pub mod state;
 
 use core::ffi::{c_char, c_int};

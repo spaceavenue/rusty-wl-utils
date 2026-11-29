@@ -91,6 +91,7 @@ fn parse_args<'a>(args_iter: impl Iterator<Item = &'a str>, config: &mut Config)
       Arg::Short('z') | Arg::Long("no-blue") => config.disable_b = true,
       Arg::Short('h') | Arg::Long("help") => {
         write_stdout(USAGE);
+        shared::exit::exit(0);
       }
       _ => return None,
     }
