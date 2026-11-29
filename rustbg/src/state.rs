@@ -102,13 +102,13 @@ impl State {
       let surf_id = cx.alloc()?;
       let layer_surf_id = cx.alloc()?;
 
-      let mut surf_msg = Writer::<16>::new(
+      let mut surf_msg = Writer::<12>::new(
         self.global.compositor_id,
         wl_compositor::request::CREATE_SURFACE,
       );
       cx.send(surf_msg.u32(surf_id).finish()?, &[])?;
 
-      let mut ls_msg = Writer::<128>::new(
+      let mut ls_msg = Writer::<284>::new(
         self.global.layer_shell_id,
         zwlr_layer_shell_v1::request::GET_LAYER_SURFACE,
       );
@@ -121,7 +121,7 @@ impl State {
       cx.send(ls_msg.finish()?, &[])?;
 
       let mut anchor_msg =
-        Writer::<16>::new(layer_surf_id, zwlr_layer_surface_v1::request::SET_ANCHOR);
+        Writer::<12>::new(layer_surf_id, zwlr_layer_surface_v1::request::SET_ANCHOR);
       cx.send(
         anchor_msg
           .u32(zwlr_layer_surface_v1::anchor::ALL)
@@ -129,13 +129,13 @@ impl State {
         &[],
       )?;
 
-      let mut ex_msg = Writer::<16>::new(
+      let mut ex_msg = Writer::<12>::new(
         layer_surf_id,
         zwlr_layer_surface_v1::request::SET_EXCLUSIVE_ZONE,
       );
       cx.send(ex_msg.i32(-1).finish()?, &[])?;
 
-      let mut attach_msg = Writer::<24>::new(surf_id, wl_surface::request::ATTACH);
+      let mut attach_msg = Writer::<20>::new(surf_id, wl_surface::request::ATTACH);
       cx.send(attach_msg.u32(0).i32(0).i32(0).finish()?, &[])?;
 
       let mut commit_msg = Writer::<8>::new(surf_id, wl_surface::request::COMMIT);
@@ -202,12 +202,11 @@ impl State {
 
     // acknowledge the layer surface configuration
     let layer_surface_id = out.layer_surface_id;
-    let mut w_ack = Writer::<16>::new(
+    let mut w_ack = Writer::<12>::new(
       layer_surface_id,
       zwlr_layer_surface_v1::request::ACK_CONFIGURE,
     );
-    w_ack.u32(serial);
-    cx.send(w_ack.finish()?, &[])?;
+    cx.send(w_ack.u32(serial).finish()?, &[])?;
 
     if width == 0 || height == 0 {
       // FIXME: needs new error type.
@@ -222,40 +221,39 @@ impl State {
     let stride = (width * 4) as i32;
 
     // create a shared memory pool
-    let mut w_pool = Writer::<24>::new(shm_id, wl_shm::request::CREATE_POOL);
-    w_pool.u32(pool_id);
-    w_pool.i32((width * height * 4) as i32);
+    let mut w_pool = Writer::<16>::new(shm_id, wl_shm::request::CREATE_POOL);
+    w_pool.u32(pool_id).i32((width * height * 4) as i32);
     cx.send(w_pool.finish()?, &[fd.as_fd()])?;
 
     // create a wl_buffer from the pool
     let mut w_buf = Writer::<32>::new(pool_id, wl_shm_pool::request::CREATE_BUFFER);
-    w_buf.u32(buffer_id);
-    w_buf.i32(0); // offset
-    w_buf.i32(width as i32);
-    w_buf.i32(height as i32);
-    w_buf.i32(stride);
-    w_buf.u32(wl_shm::format::ARGB8888);
+    w_buf
+      .u32(buffer_id)
+      .i32(0) // offset
+      .i32(width as i32)
+      .i32(height as i32)
+      .i32(stride)
+      .u32(wl_shm::format::ARGB8888);
     cx.send(w_buf.finish()?, &[])?;
 
     // destroy the pool object, buffer remains valid tho
     let mut w_destroy = Writer::<8>::new(pool_id, wl_shm_pool::request::DESTROY);
     cx.send(w_destroy.finish()?, &[])?;
 
-    out.buffer_id = buffer_id;
+    let old_buffer_id = core::mem::replace(&mut out.buffer_id, buffer_id);
+    if old_buffer_id != 0 {
+      let mut w_old = Writer::<8>::new(old_buffer_id, WL_BUFFER_DESTROY);
+      cx.send(w_old.finish()?, &[])?;
+    }
     let wl_surface_id = out.wl_surface_id;
 
-    let mut w_attach = Writer::<24>::new(wl_surface_id, wl_surface::request::ATTACH);
-    w_attach.u32(buffer_id);
-    w_attach.i32(0);
-    w_attach.i32(0);
+    let mut w_attach = Writer::<20>::new(wl_surface_id, wl_surface::request::ATTACH);
+    w_attach.u32(buffer_id).i32(0).i32(0);
     cx.send(w_attach.finish()?, &[])?;
 
     // mark the entire surface as damaged
     let mut w_dmg = Writer::<24>::new(wl_surface_id, wl_surface::request::DAMAGE_BUFFER);
-    w_dmg.i32(0);
-    w_dmg.i32(0);
-    w_dmg.i32(width as i32);
-    w_dmg.i32(height as i32);
+    w_dmg.i32(0).i32(0).i32(width as i32).i32(height as i32);
     cx.send(w_dmg.finish()?, &[])?;
 
     // commit the state changes to the surface

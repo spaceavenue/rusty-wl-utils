@@ -15,6 +15,18 @@ use wllib::error::SysResultExt;
 use crate::error::AppError;
 use crate::state::Config;
 
+const FFMPEG_FIT: &str = "
+  ffmpeg -i {path} \
+  -vf 'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2' \
+  -f rawvideo -pix_fmt bgra -
+";
+
+const FFMPEG_FILL: &str = "
+  ffmpeg -i {path} \
+  -vf 'scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}' \
+  -f rawvideo -pix_fmt bgra -
+";
+
 // this was a bit hard to follow so im documenting for my own reference
 // we:
 // 1. create a unix pipe
@@ -39,7 +51,7 @@ fn exec_and_read<const N: usize>(
       let _ = stdio::dup2_stdout(&write_fd);
       drop(write_fd);
 
-      unsafe { signal(SIGPIPE, SIG_DFL).syserr("sigaction")? };
+      let _ = unsafe { signal(SIGPIPE, SIG_DFL).syserr("sigaction") };
 
       // redirect stderr to /dev/null
       if let Ok(devnull) = open(c"/dev/null", OFlags::WRONLY, Mode::empty()) {
@@ -75,56 +87,6 @@ fn exec_and_read<const N: usize>(
     }
   }
   Ok(())
-}
-
-fn run_ffmpeg(
-  out_width: u32,
-  out_height: u32,
-  buffer: &mut [u8],
-  fill: bool,
-  path: StringOnStack<256>,
-) -> Result<(), AppError> {
-  let mut filter = StringOnStack::<96>::new();
-
-  filter
-    .push("scale=")
-    .push(out_width)
-    .push(":")
-    .push(out_height);
-
-  match fill {
-    true => {
-      filter
-        .push(":force_original_aspect_ratio=increase,crop=")
-        .push(out_width)
-        .push(":")
-        .push(out_height);
-    }
-    false => {
-      filter
-        .push(":force_original_aspect_ratio=decrease,pad=")
-        .push(out_width)
-        .push(":")
-        .push(out_height)
-        .push(":(ow-iw)/2:(oh-ih)/2");
-    }
-  }
-
-  // build ffmpeg argument vector
-  let argv: [*const c_char; 11] = [
-    c"ffmpeg".as_ptr(),
-    c"-i".as_ptr(),
-    path.as_ptr(),
-    c"-vf".as_ptr(),
-    filter.as_ptr(),
-    c"-f".as_ptr(),
-    c"rawvideo".as_ptr(),
-    c"-pix_fmt".as_ptr(),
-    c"bgra".as_ptr(),
-    c"-".as_ptr(),
-    ptr::null(),
-  ];
-  exec_and_read(argv, buffer)
 }
 
 // expand `{w}`, `{h}`, `{mode}` (fit|fill) and `{path}` (gets shell-quoted) in the command
@@ -166,14 +128,15 @@ fn expand_command(template: &str, w: u32, h: u32, fill: bool, path: &str) -> Str
 }
 
 // run a command via `sh -c`. it must write exactly `w * h * 4` bytes of BGRA data to stdout
-fn run_custom(
+fn run_command(
+  template: &str,
   out_width: u32,
   out_height: u32,
   buffer: &mut [u8],
   config: &Config,
 ) -> Result<(), AppError> {
   let cmd = expand_command(
-    config.command.as_str(),
+    template,
     out_width,
     out_height,
     config.fill,
@@ -189,12 +152,11 @@ pub fn load_and_scale(
   buffer: &mut [u8],
   config: &Config,
 ) -> Result<(), AppError> {
-  if !config.command.is_empty() {
-    return run_custom(out_width, out_height, buffer, config);
+  let cmd = config.command;
+  if !cmd.is_empty() {
+    return run_command(cmd.as_str(), out_width, out_height, buffer, config);
   }
 
-  let path = config.image_path;
-  let fill = config.fill;
-
-  run_ffmpeg(out_width, out_height, buffer, fill, path)
+  let template = if config.fill { FFMPEG_FILL } else { FFMPEG_FIT };
+  run_command(template, out_width, out_height, buffer, config)
 }

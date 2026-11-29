@@ -11,7 +11,8 @@ pub fn write_wire_diagnostic(prefix: &str, err: &WireError) {
   match err {
     WireError::Sys(e) => write_sys_diagnostic(prefix, e),
     WireError::Protocol(p) => {
-      let mut s = StringOnStack::<128>::new();
+      // room for the whole compositor message (up to 128 bytes) plus the framing around it
+      let mut s = StringOnStack::<256>::new();
       s.push(prefix)
         .push(" wayland protocol error: object ")
         .push(p.object_id)

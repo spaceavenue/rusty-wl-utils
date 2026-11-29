@@ -53,7 +53,7 @@ impl State {
       let id = conn.alloc_id()?;
       notif.id = id;
 
-      let mut msg = Writer::<64>::new(
+      let mut msg = Writer::<20>::new(
         self.global.idle_notifier_id,
         ext_idle_notifier_v1::request::GET_IDLE_NOTIFICATION,
       );
@@ -74,7 +74,7 @@ impl State {
     for i in 0..self.config.entry_len {
       let notif = &mut self.notifications[i];
       if notif.id != 0 {
-        let mut msg = Writer::<64>::new(notif.id, ext_idle_notification_v1::request::DESTROY);
+        let mut msg = Writer::<8>::new(notif.id, ext_idle_notification_v1::request::DESTROY);
         conn.send(msg.finish()?, &[])?;
         notif.id = 0;
       }

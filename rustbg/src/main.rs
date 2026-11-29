@@ -10,6 +10,7 @@ use core::ffi::{c_char, c_int};
 
 use rustix::fs::{Access, access};
 use shared::cli::{Arg, ArgParser, get_args_iter};
+use shared::exit::die;
 use shared::io::write_stderr;
 
 use crate::error::AppError;
@@ -47,6 +48,9 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
         };
         config.namespace.clear();
         config.namespace.push(namespace);
+        if config.namespace.len() != namespace.len() {
+          die("[rustbg] namespace too long (max 255 bytes).\n");
+        }
       }
       Arg::Short('c') | Arg::Long("command") => {
         let Some(command) = parser.next_val() else {
@@ -55,14 +59,16 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
         };
         config.command.clear();
         config.command.push(command);
-        // StringOnStack truncates, running half a command would be bad
         if config.command.len() != command.len() {
-          write_stderr("[rustbg] command too long (max 511 bytes).\n");
-          return 1;
+          die("[rustbg] command too long (max 511 bytes).\n");
         }
       }
       Arg::Value(path) => {
+        config.image_path.clear();
         config.image_path.push(path);
+        if config.image_path.len() != path.len() {
+          die("[rustbg] image path too long (max 255 bytes).\n")
+        }
       }
       Arg::Short(_) | Arg::Long(_) => return write_usage(),
     }

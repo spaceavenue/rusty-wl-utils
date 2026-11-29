@@ -135,7 +135,7 @@ impl State {
       // alloc ids for the new gamma control objects.
       let gamma_ctrl_id = cx.alloc()?;
 
-      let mut w = Writer::<32>::new(
+      let mut w = Writer::<16>::new(
         self.global.gamma_manager_id,
         zwlr_gamma_control_manager_v1::request::GET_GAMMA_CONTROL,
       );
@@ -190,7 +190,7 @@ impl State {
     let fd = gamma::get_gamma_table_fd(size, config)?;
     let gamma_control_id = out.gamma_control_id;
 
-    let mut w = Writer::<32>::new(gamma_control_id, zwlr_gamma_control_v1::request::SET_GAMMA);
+    let mut w = Writer::<8>::new(gamma_control_id, zwlr_gamma_control_v1::request::SET_GAMMA);
 
     // set gamma table
     conn.send(w.finish()?, &[fd.as_fd()])?;
@@ -281,7 +281,7 @@ impl EventHandler for State {
         // so. round-trip first, a removal will have arrived by the time the callback fires.
         zwlr_gamma_control_v1::event::FAILED => {
           let callback_id = conn.alloc()?;
-          let mut w = Writer::<16>::new(DISPLAY_ID, wl_display::request::SYNC);
+          let mut w = Writer::<12>::new(DISPLAY_ID, wl_display::request::SYNC);
           conn.send(w.u32(callback_id).finish()?, &[])?;
           if let Some(out) = self.outputs.get_mut(i) {
             out.failed_check_id = callback_id;

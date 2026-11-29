@@ -65,7 +65,7 @@ impl Config {
       entries: array::from_fn(|_| Entry::default()),
       entry_len: 0,
     };
-    config.parse(len);
+    config.parse(len)?;
     Ok(config)
   }
 
@@ -92,7 +92,7 @@ impl Config {
     Ok(())
   }
 
-  fn parse(&mut self, len: usize) {
+  fn parse(&mut self, len: usize) -> Result<(), AppError> {
     let mut i = 0;
     while i < len {
       while i < len && is_space(self.raw[i]) {
@@ -161,10 +161,14 @@ impl Config {
         AppError::InvalidTimeout.write_diagnostic();
         continue;
       }
+      let Some(timeout_ms) = timeout_s.checked_mul(1000) else {
+        AppError::TimeoutTooLarge.write_diagnostic();
+        continue;
+      };
       let cmd_offset = tok_offsets[2];
 
-      let Some(entry) = self.create(timeout_s * 1000, is_timeout) else {
-        continue;
+      let Some(entry) = self.create(timeout_ms, is_timeout) else {
+        return Err(AppError::TooManyEntries);
       };
       if is_timeout {
         entry.idle_argv = Some(cmd_offset);
@@ -172,6 +176,7 @@ impl Config {
         entry.resume_argv = Some(cmd_offset);
       }
     }
+    Ok(())
   }
 
   fn create(&mut self, timeout_ms: u32, is_timeout: bool) -> Option<&mut Entry> {
@@ -243,6 +248,10 @@ fn read_file(path: &str, buf: &mut [u8]) -> Result<usize, AppError> {
       break;
     }
     offset += remaining;
+  }
+  // a full buffer is only fine if the file ends right there
+  if offset == read_cap && read(&fd, &mut [0u8; 1]).syserr("read")? != 0 {
+    return Err(AppError::ConfigTooLarge);
   }
   Ok(offset)
 }
