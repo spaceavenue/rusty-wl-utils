@@ -10,9 +10,7 @@ use crate::image_load;
 use crate::state::Config;
 
 // create a memory-backed file, aka memfd, containing the scaled bgra pixel data and return its file
-// descriptor to the compositor. the memfd is mmap'ed to our virtual address space, and we pass it
-// as a byte slice to our image loading function. we then unmap it and send the fd back. the wayland
-// side turns it into a buffer
+// descriptor to the compositor.
 pub fn get_image_fd(out_width: u32, out_height: u32, config: &Config) -> Result<OwnedFd, AppError> {
   let stride = out_width * 4; // 4 bytes per pixel (BGRA)
   let size = (stride * out_height) as usize;
@@ -24,7 +22,7 @@ pub fn get_image_fd(out_width: u32, out_height: u32, config: &Config) -> Result<
   )
   .syserr("memfd_create")?;
 
-  // set the file's size, equal to our output size
+  // set the file's size equal to our output size
   ftruncate(&fd, size as u64).syserr("ftruncate")?;
 
   // map the in-memory file into our address space

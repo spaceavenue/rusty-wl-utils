@@ -11,7 +11,7 @@ pub mod fmt_lite;
 pub mod io;
 pub mod syscall;
 
-pub use daemon::daemon_runner;
+pub use daemon::{Daemon, daemon_runner};
 pub use env::connect_wayland;
 pub use error::{ConnectionExt, CtxExt, write_sys_diagnostic, write_wire_diagnostic};
 pub use syscall::{execvp, execvpe, exit, fork, signal};

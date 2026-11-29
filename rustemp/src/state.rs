@@ -1,7 +1,7 @@
 use rustix::fd::AsFd;
 use shared::error::write_wire_diagnostic;
 use shared::io::write_stderr;
-use shared::{ConnectionExt, CtxExt};
+use shared::{ConnectionExt, CtxExt, Daemon};
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
 use wllib::protocols::{zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1};
@@ -93,6 +93,8 @@ pub struct State {
   pub outputs: [Output; MAX_OUTPUTS],
   pub output_len: usize,
   pub config: Config,
+  // set by the event handler, ends the daemon
+  pub fatal: Option<AppError>,
 }
 
 impl State {
@@ -102,6 +104,7 @@ impl State {
       outputs: core::array::from_fn(|_| Output::default()),
       output_len: 0,
       config,
+      fatal: None,
     }
   }
 
@@ -203,16 +206,32 @@ impl GlobalHandler for State {
   }
 }
 
+impl Daemon<AppError> for State {
+  fn take_fatal(&mut self) -> Option<AppError> {
+    self.fatal.take()
+  }
+}
+
 impl EventHandler for State {
   fn handle_event(&mut self, conn: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
+    // don't start more work once we're on the way out
+    if self.fatal.is_some() {
+      return Ok(());
+    }
     for out in &self.outputs {
       if out.gamma_control_id != msg.header.object_id {
         continue;
       }
-      if msg.header.opcode != zwlr_gamma_control_v1::event::FAILED {
-        if let Err(e) = self.handle_gamma_size(conn, out, &self.config, msg) {
-          e.write_diagnostic();
+      let result = match msg.header.opcode {
+        zwlr_gamma_control_v1::event::GAMMA_SIZE => {
+          self.handle_gamma_size(conn, out, &self.config, msg)
         }
+        zwlr_gamma_control_v1::event::FAILED => Err(AppError::GammaControlFailed),
+        _ => Ok(()),
+      };
+      if let Err(e) = result {
+        self.fatal = Some(e);
+        break;
       }
     }
     Ok(())

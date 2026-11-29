@@ -1,4 +1,5 @@
 use rustix::fd::AsFd;
+use shared::Daemon;
 use shared::fmt_lite::StringOnStack;
 use shared::io::write_stderr;
 use wllib::dispatch::EventHandler;
@@ -60,6 +61,8 @@ pub struct State {
   pub outputs: [Output; MAX_OUTPUTS],
   pub output_len: usize,
   pub config: Config,
+  // set by the event handler, ends the daemon
+  pub fatal: Option<AppError>,
 }
 impl State {
   #[must_use]
@@ -69,6 +72,7 @@ impl State {
       outputs: core::array::from_fn(|_| Output::default()),
       output_len: 0,
       config,
+      fatal: None,
     }
   }
 
@@ -253,8 +257,18 @@ impl GlobalHandler for State {
   }
 }
 
+impl Daemon<AppError> for State {
+  fn take_fatal(&mut self) -> Option<AppError> {
+    self.fatal.take()
+  }
+}
+
 impl EventHandler for State {
   fn handle_event(&mut self, cx: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
+    // don't start more work once we're on the way out
+    if self.fatal.is_some() {
+      return Ok(());
+    }
     for out in &mut self.outputs[..self.output_len] {
       if out.layer_surface_id != msg.header.object_id {
         continue;
@@ -262,7 +276,8 @@ impl EventHandler for State {
       if msg.header.opcode == zwlr_layer_surface_v1::event::CONFIGURE {
         if let Err(e) = State::handle_layer_surface(cx, out, &self.config, self.global.shm_id, msg)
         {
-          e.write_diagnostic();
+          self.fatal = Some(e);
+          break;
         }
       }
     }
