@@ -120,7 +120,7 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
   if argc != 2 {
     return write_usage();
   }
-  let args_iter = unsafe { get_args_iter(argc as usize, argv) };
+  let args_iter = unsafe { get_args_iter(argc.cast_unsigned(), argv) };
   let mut parser = ArgParser::new(args_iter);
   let mut config_path = "";
 

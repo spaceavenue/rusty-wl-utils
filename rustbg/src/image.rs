@@ -27,8 +27,7 @@ const FFMPEG_FILL: &str = "
   -f rawvideo -pix_fmt bgra -
 ";
 
-// create a memory-backed file, aka memfd, containing the scaled bgra pixel data and return its file
-// descriptor to the compositor.
+/// get a memfd with the image data.
 pub fn get_image_fd(out_width: u32, out_height: u32, config: &Config) -> Result<OwnedFd, AppError> {
   let stride = out_width * 4; // 4 bytes per pixel (BGRA)
   let size = (stride * out_height) as usize;
@@ -43,35 +42,40 @@ pub fn get_image_fd(out_width: u32, out_height: u32, config: &Config) -> Result<
   // set the file's size equal to our output size
   ftruncate(&fd, size as u64).syserr("ftruncate")?;
 
-  load_and_scale(out_width, out_height, fd.as_fd(), size, config)?;
+  let out = fd.as_fd();
+  let cmd = config.command;
+  if !cmd.is_empty() {
+    run_command(cmd.as_str(), out_width, out_height, out, size, config)?;
+  } else {
+    let template = if config.fill { FFMPEG_FILL } else { FFMPEG_FIT };
+    run_command(template, out_width, out_height, out, size, config)?;
+  }
+
   Ok(fd)
 }
 
 // this was a bit hard to follow so im documenting for my own reference
 // we:
-// 1. create a unix pipe
-// 2. spawn the dump-bgra child process (fork + execvp)
+// 1. create a unidirectional pipe to read data from child
+// 2. spawn the child process (fork + execvp)
 // 3. connect it's write end (stdout) to the write end of the pipe
-// 4. then read the raw bgra pixels from our read end, directly into the mmap_slice
+// 4. read the raw bgra pixels from our read end, spliced into our output fd
 fn exec_and_read<const N: usize>(
   argv: [*const c_char; N],
   out: BorrowedFd<'_>,
   size: usize,
 ) -> Result<(), AppError> {
-  // create an unidirectional pipe to read data from child process
   // O_CLOEXEC closes the read/write ends in any other spawned children
   let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).syserr("pipe")?;
 
   let fork_res = fork().syserr("fork")?;
   match fork_res {
     Fork::Child => {
-      // 1. redirect stdout to the write end of the pipe
-      // 2. restore default SIGPIPE handler before exec
-      drop(read_fd);
-
       let _ = stdio::dup2_stdout(&write_fd);
+      drop(read_fd);
       drop(write_fd);
 
+      // restore default SIGPIPE handler before exec
       let _ = unsafe { signal(SIGPIPE, SIG_DFL).syserr("sigaction") };
 
       // redirect stderr to /dev/null
@@ -85,10 +89,6 @@ fn exec_and_read<const N: usize>(
       exit::exit(1);
     }
     Fork::Parent(pid) => {
-      // 1. close the write end in parent
-      // 2. read raw bytes from the pipe directly into buffer
-      drop(write_fd);
-
       let mut offset = 0usize;
       while offset < size {
         let moved = splice(
@@ -106,8 +106,7 @@ fn exec_and_read<const N: usize>(
         offset += moved;
       }
 
-      drop(read_fd);
-      let pid = Pid::from_raw(pid as i32);
+      let pid = Pid::from_raw(pid.cast_signed());
       waitpid(pid, WaitOptions::empty()).syserr("waitpid")?;
 
       if offset != size {
@@ -174,20 +173,4 @@ fn run_command(
   );
   let argv: [*const c_char; 4] = [c"sh".as_ptr(), c"-c".as_ptr(), cmd.as_ptr(), ptr::null()];
   exec_and_read(argv, out, size)
-}
-
-fn load_and_scale(
-  out_width: u32,
-  out_height: u32,
-  out: BorrowedFd<'_>,
-  size: usize,
-  config: &Config,
-) -> Result<(), AppError> {
-  let cmd = config.command;
-  if !cmd.is_empty() {
-    return run_command(cmd.as_str(), out_width, out_height, out, size, config);
-  }
-
-  let template = if config.fill { FFMPEG_FILL } else { FFMPEG_FIT };
-  run_command(template, out_width, out_height, out, size, config)
 }

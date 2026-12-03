@@ -11,16 +11,14 @@ use crate::error::AppError;
 use crate::state::Config;
 
 fn create_memfd(size: usize) -> Result<OwnedFd, AppError> {
-  let size = size * 3 * 2;
   let fd = memfd_create(
     c"rustemp-memfd",
     MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
   )
   .syserr("memfd")?;
 
-  // gamma tables contain three ramps (R, G, B), each with `size` elements of 16-bit values (2
-  // bytes)
-  ftruncate(&fd, size as u64).syserr("ftruncate")?;
+  // gamma tables contain three ramps (R, G, B), each with `size` elements of 16-bit/2-byte values
+  ftruncate(&fd, (size * 3 * 2) as u64).syserr("ftruncate")?;
   Ok(fd)
 }
 
@@ -50,15 +48,15 @@ fn kelvin_to_rgb(kelvin: f64) -> (f64, f64, f64) {
   let r = if temp <= 66.0 {
     1.0
   } else {
-    let r = (329.698727446 * pow(temp - 60.0, -0.1332047592)) / 255.0;
+    let r = (329.698_727_446 * pow(temp - 60.0, -0.133_204_759_2)) / 255.0;
     r.clamp(0.0, 1.0)
   };
 
   let g = if temp <= 66.0 {
-    let g = (99.4708025861 * log(temp) - 161.1195636025) / 255.0;
+    let g = (99.470_802_586_1 * log(temp) - 161.119_563_602_5) / 255.0;
     g.clamp(0.0, 1.0)
   } else {
-    let g = (288.1221695283 * pow(temp - 60.0, -0.0755148492)) / 255.0;
+    let g = (288.122_169_528_3 * pow(temp - 60.0, -0.075_514_849_2)) / 255.0;
     g.clamp(0.0, 1.0)
   };
 
@@ -67,16 +65,16 @@ fn kelvin_to_rgb(kelvin: f64) -> (f64, f64, f64) {
   } else if temp <= 19.0 {
     0.0
   } else {
-    let b = (138.5177312231 * log(temp - 10.0) - 305.0447927307) / 255.0;
+    let b = (138.517_731_223_1 * log(temp - 10.0) - 305.044_792_730_7) / 255.0;
     b.clamp(0.0, 1.0)
   };
 
   (r, g, b)
 }
 
-// input levels: remaps [black, white] to [0, 1], clamping outside that range. `black == white`
-// is treated as a no-op rather than dividing by zero.
+// input levels: remaps [black, white] to [0, 1], clamping outside that range.
 fn apply_levels(t: f64, black: f64, white: f64) -> f64 {
+  // `black == white` is treated as a no-op rather than dividing by zero.
   if (white - black).abs() < f64::EPSILON {
     return t;
   }
@@ -92,9 +90,10 @@ fn apply_gamma(t: f64, exp: f64) -> f64 {
 }
 
 // sigmoid contrast: pushes values away from (amount > 0) or toward (amount < 0) the midpoint,
-// renormalized so the full [0, 1] input range still maps onto [0, 1]. `amount == 0.0` is a no-op
-// (the sigmoid would otherwise be flat, making the renormalization divide by ~0).
+// renormalized so the full [0, 1] input range still maps onto [0, 1].
 fn apply_contrast(t: f64, amount: f64) -> f64 {
+  // `amount == 0.0` is a no-op (the sigmoid would otherwise be flat, making the renormalization
+  // divide by ~0)
   if amount.abs() < 1e-9 {
     return t;
   }

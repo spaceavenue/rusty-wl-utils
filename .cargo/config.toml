@@ -1,5 +1,5 @@
 [unstable]
-build-std = ["core", "panic_abort", "compiler_builtins"]
+build-std = ["core"]
 build-std-features = ["optimize_for_size", "compiler-builtins-mem"]
 
 [build]

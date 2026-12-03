@@ -6,6 +6,3 @@ edition.workspace = true
 [dependencies]
 wllib = { workspace = true }
 rustix = { workspace = true, features = ["fs", "stdio"] }
-
-[lib]
-name = "shared"

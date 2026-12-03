@@ -108,7 +108,7 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
 
   let mut config = Config::default();
 
-  let args_iter = unsafe { get_args_iter(argc as usize, argv) };
+  let args_iter = unsafe { get_args_iter(argc.cast_unsigned(), argv) };
   if parse_args(args_iter, &mut config).is_none() {
     bad_value()
   }
