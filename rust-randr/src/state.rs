@@ -2,56 +2,58 @@ use shared::fmt_lite::StringOnStack;
 use shared::io::{write_stderr, write_stdout};
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
-use wllib::protocols::{wl_output, zxdg_output_manager_v1, zxdg_output_v1};
-use wllib::registry::{GlobalHandler, bind, clamp_version};
+use wllib::object::{Id, Interface};
+use wllib::protocols::wl_output::{self, Subpixel, Transform, WlOutput};
+use wllib::protocols::wl_registry::WlRegistry;
+use wllib::protocols::zxdg_output_manager_v1::{Requests as _, ZxdgOutputManagerV1};
+use wllib::protocols::zxdg_output_v1::{self, ZxdgOutputV1};
+use wllib::registry::{GlobalHandler, bind_typed};
 use wllib::transport::{Connection, Ctx};
-use wllib::wire::{Message, Writer};
+use wllib::wire::Message;
 
 const MAX_OUTPUTS: usize = 8;
 
 // `wl_output::geometry`'s `transform` arg, decoded from `wayland.xml`'s `wl_output.transform`
 // enum (0-7).
-fn transform_name(t: u32) -> &'static str {
+fn transform_name(t: Transform) -> &'static str {
   match t {
-    0 => "normal",
-    1 => "90",
-    2 => "180",
-    3 => "270",
-    4 => "flipped",
-    5 => "flipped-90",
-    6 => "flipped-180",
-    7 => "flipped-270",
-    _ => "unknown",
+    Transform::Normal => "normal",
+    Transform::_90 => "90",
+    Transform::_180 => "180",
+    Transform::_270 => "270",
+    Transform::Flipped => "flipped",
+    Transform::Flipped90 => "flipped-90",
+    Transform::Flipped180 => "flipped-180",
+    Transform::Flipped270 => "flipped-270",
+    Transform::Unknown => "unknown",
   }
 }
 
 // `wl_output::geometry`'s `subpixel` arg, decoded from `wayland.xml`'s `wl_output.subpixel`
 // enum (0-5).
-fn subpixel_name(s: i32) -> &'static str {
+fn subpixel_name(s: Subpixel) -> &'static str {
   match s {
-    0 => "unknown",
-    1 => "none",
-    2 => "horizontal-rgb",
-    3 => "horizontal-bgr",
-    4 => "vertical-rgb",
-    5 => "vertical-bgr",
-    _ => "unknown",
+    Subpixel::Unknown => "unknown",
+    Subpixel::None => "none",
+    Subpixel::HorizontalRgb => "horizontal-rgb",
+    Subpixel::HorizontalBgr => "horizontal-bgr",
+    Subpixel::VerticalRgb => "vertical-rgb",
+    Subpixel::VerticalBgr => "vertical-bgr",
   }
 }
 
 // tracks registered object ids
 #[derive(Default)]
 pub struct Global {
-  // wl_compositor global id
-  pub compositor_id: u32,
-  // zxdg_output_manager_v1 global id, 0 if the compositor doesn't advertise it. when absent,
+  // the registry globals are bound through, set before the crawl
+  pub registry: Option<Id<WlRegistry>>,
+  // bound zxdg_output_manager_v1, `None` if the compositor doesn't advertise it. when absent,
   // outputs are printed with physical-only geometry from `wl_output`, no logical position/size.
-  pub xdg_output_manager_id: u32,
+  xdg_output_manager_id: Option<Id<ZxdgOutputManagerV1>>,
 }
 
 #[derive(Default)]
 pub struct Mode {
-  pub flags: u32,
   pub width: i32,
   pub height: i32,
   pub refresh: i32,
@@ -63,10 +65,8 @@ pub struct Geometry {
   pub y: i32,
   pub physical_width: i32,
   pub physical_height: i32,
-  pub subpixel: i32,
-  pub make: StringOnStack<64>,
-  pub model: StringOnStack<64>,
-  pub transform: u32,
+  pub subpixel: Subpixel,
+  pub transform: Transform,
 }
 
 #[derive(Default)]
@@ -78,136 +78,148 @@ pub struct Logical {
 }
 
 // abstration around wl_output
-#[derive(Default)]
 pub struct Output {
-  pub output_id: u32,
+  pub output_id: Id<WlOutput>,
+  // this output's zxdg_output_v1 object, `None` if the compositor has no zxdg_output_manager_v1
+  // global or `request_xdg_outputs` hasn't run yet.
+  pub xdg_output_id: Option<Id<ZxdgOutputV1>>,
   pub name: StringOnStack<64>,
-  pub desc: StringOnStack<64>,
+  pub desc: StringOnStack<128>,
   pub geo: Geometry,
   pub mode: Mode,
   pub scale: i32,
-  // id of this output's zxdg_output_v1 object, or 0 if the compositor has no
-  // zxdg_output_manager_v1 global or `request_xdg_outputs` hasn't run yet.
-  pub xdg_output_id: u32,
   pub logical: Logical,
-  // set once wl_output::done has fired for this output.
-  wl_done: bool,
-  // set once zxdg_output_v1::logical_size has fired for this output. `is_complete` ignores it when
-  // `xdg_output_id` is 0.
-  logical_done: bool,
-  // guard against printing/counting the same output twice.
-  printed: bool,
 }
+
 impl Output {
-  // an output is ready to print once wl_output has finished reporting, and once zxdg_output_v1 has
-  // finished reporting, if one was actually requested for it.
-  fn is_complete(&self) -> bool {
-    self.wl_done && (self.xdg_output_id == 0 || self.logical_done)
+  fn new(output_id: Id<WlOutput>) -> Self {
+    Self {
+      output_id,
+      xdg_output_id: None,
+      name: StringOnStack::new(),
+      desc: StringOnStack::new(),
+      geo: Geometry::default(),
+      mode: Mode::default(),
+      scale: 0,
+      logical: Logical::default(),
+    }
   }
 }
 
 pub struct State {
   pub global: Global,
-  pub outputs: [Output; MAX_OUTPUTS],
-  pub output_len: usize,
-  // count of outputs that have printed.
-  pub done_count: usize,
+  // `None` marks a free slot
+  pub outputs: [Option<Output>; MAX_OUTPUTS],
 }
 
 impl State {
   pub fn init() -> Self {
     Self {
       global: Global::default(),
-      outputs: core::array::from_fn(|_| Output::default()),
-      output_len: 0,
-      done_count: 0,
+      outputs: core::array::from_fn(|_| None),
     }
   }
 
   // send `get_xdg_output(new_id, wl_output_id)` for every bound output, once the manager global
   // (if any) is known. called once after `crawl()` returns.
-  pub fn request_xdg_outputs(&mut self, conn: &mut Connection) -> Result<(), WireError> {
-    let manager_id = self.global.xdg_output_manager_id;
-    if manager_id == 0 {
+  pub fn request_xdg_outputs<const N: usize>(
+    &mut self,
+    conn: &mut Connection<N>,
+  ) -> Result<(), WireError> {
+    let Some(manager_id) = self.global.xdg_output_manager_id else {
       return Ok(());
-    }
-    for out in &mut self.outputs[..self.output_len] {
-      let id = conn.alloc_id()?;
-      let mut w = Writer::<16>::new(manager_id, zxdg_output_manager_v1::request::GET_XDG_OUTPUT);
-      w.u32(id).u32(out.output_id);
-      conn.send(w.finish()?, &[])?;
-      out.xdg_output_id = id;
+    };
+    let (_, mut cx) = conn.split();
+    for out in self.outputs.iter_mut().flatten() {
+      out.xdg_output_id = Some(manager_id.get_xdg_output(&mut cx, out.output_id)?);
     }
     Ok(())
   }
 
-  // returns `true` once this call has made the output ready to print (see `Output::is_complete`),
-  // so the caller can print it and count it toward `done_count` exactly once.
-  fn handle_output_event(out: &mut Output, msg: &Message<'_>) -> Result<bool, WireError> {
-    let mut r = msg.args();
-    match msg.header.opcode {
-      wl_output::event::NAME => {
-        out.name.push(r.str()?);
+  // updates `out` from a `wl_output` event.
+  fn handle_output_event(
+    out: &mut Output,
+    msg: &Message<'_>,
+    cx: &mut Ctx<'_>,
+  ) -> Result<(), WireError> {
+    let Some(event) = wl_output::Event::parse(msg, cx)? else {
+      return Ok(());
+    };
+    match event {
+      wl_output::Event::Geometry {
+        x,
+        y,
+        physical_width,
+        physical_height,
+        subpixel,
+        transform,
+        ..
+      } => {
+        out.geo = Geometry {
+          x,
+          y,
+          physical_width,
+          physical_height,
+          subpixel,
+          transform,
+        };
       }
-      wl_output::event::DESCRIPTION => {
-        out.desc.push(r.str()?);
+      wl_output::Event::Mode {
+        flags,
+        width,
+        height,
+        refresh,
+      } if flags.contains(wl_output::Mode::CURRENT) => {
+        out.mode = Mode {
+          width,
+          height,
+          refresh,
+        };
       }
-      wl_output::event::GEOMETRY => {
-        out.geo.x = r.i32()?;
-        out.geo.y = r.i32()?;
-        out.geo.physical_width = r.i32()?;
-        out.geo.physical_height = r.i32()?;
-        out.geo.subpixel = r.i32()?;
-        out.geo.make.push(r.str()?);
-        out.geo.model.push(r.str()?);
-        out.geo.transform = r.u32()?;
-      }
-      wl_output::event::MODE => {
-        out.mode.flags = r.u32()?;
-        out.mode.width = r.i32()?;
-        out.mode.height = r.i32()?;
-        out.mode.refresh = r.i32()?;
-      }
-      wl_output::event::SCALE => out.scale = r.i32()?,
-      wl_output::event::DONE => out.wl_done = true,
-      _ => (),
+      wl_output::Event::Scale { factor } => out.scale = factor,
+      wl_output::Event::Name { name } => out.name = name.into(),
+      wl_output::Event::Description { description } => out.desc = description.into(),
+      _ => {}
     }
-    Ok(Self::finish_if_complete(out))
+    Ok(())
   }
 
-  fn handle_xdg_output_event(out: &mut Output, msg: &Message<'_>) -> Result<bool, WireError> {
-    let mut r = msg.args();
-    match msg.header.opcode {
-      zxdg_output_v1::event::LOGICAL_POSITION => {
-        out.logical.x = r.i32()?;
-        out.logical.y = r.i32()?;
+  fn handle_xdg_output_event(
+    out: &mut Output,
+    msg: &Message<'_>,
+    cx: &mut Ctx<'_>,
+  ) -> Result<(), WireError> {
+    let Some(event) = zxdg_output_v1::Event::parse(msg, cx)? else {
+      return Ok(());
+    };
+    match event {
+      zxdg_output_v1::Event::LogicalPosition { x, y } => {
+        out.logical.x = x;
+        out.logical.y = y;
       }
-      zxdg_output_v1::event::LOGICAL_SIZE => {
-        out.logical.width = r.i32()?;
-        out.logical.height = r.i32()?;
-        // only ever sent once per property change and always accompanies a full update, so it's a
-        // safe, version-independent "logical info is current" signal without needing to also handle
-        // the deprecated `done` event.
-        out.logical_done = true;
+      zxdg_output_v1::Event::LogicalSize { width, height } => {
+        out.logical.width = width;
+        out.logical.height = height;
       }
-      _ => (),
+      _ => {}
     }
-    Ok(Self::finish_if_complete(out))
+    Ok(())
   }
 
-  fn finish_if_complete(out: &mut Output) -> bool {
-    if out.printed || !out.is_complete() {
-      return false;
+  pub fn print_all(&self) {
+    for out in self.outputs.iter().flatten() {
+      Self::print_output(out);
     }
-    out.printed = true;
+  }
 
+  fn print_output(out: &Output) {
     let m = &out.mode;
     let g = &out.geo;
     let mut s = StringOnStack::<512>::new();
     s.push("Name: ")
       .push(out.name.as_str())
       .push("\nDescription: ")
-      .push(out.desc)
+      .push(out.desc.as_str())
       .push("\nCurrent Mode: ")
       .push(m.width)
       .push("x")
@@ -223,7 +235,7 @@ impl State {
       .push(g.x)
       .push(",")
       .push(g.y);
-    if out.xdg_output_id != 0 {
+    if out.xdg_output_id.is_some() {
       s.push("\nLogical Position: ")
         .push(out.logical.x)
         .push(",")
@@ -243,13 +255,10 @@ impl State {
       .push("\n");
 
     write_stdout(s);
-    true
   }
 }
 
 impl GlobalHandler for State {
-  // bind globals matching interfaces we want. we bind to the minimum of the client's wanted
-  // version and the server's advertised version
   fn on_global(
     &mut self,
     cx: &mut Ctx<'_>,
@@ -257,30 +266,21 @@ impl GlobalHandler for State {
     interface: &str,
     version: u32,
   ) -> Result<(), WireError> {
+    let Some(registry) = self.global.registry else {
+      return Ok(());
+    };
     match interface {
-      "wl_compositor" => {
-        let id = cx.alloc()?;
-        bind(cx, name, interface, clamp_version(7, version), id)?;
-        self.global.compositor_id = id;
-      }
       "wl_output" => {
-        if self.output_len >= MAX_OUTPUTS {
+        let Some(slot) = self.outputs.iter_mut().find(|out| out.is_none()) else {
           write_stderr("Maximum outputs limit reached\n");
           return Ok(());
-        }
-        let id = cx.alloc()?;
-        bind(cx, name, interface, clamp_version(4, version), id)?;
-        self.outputs[self.output_len] = Output {
-          output_id: id,
-          ..Default::default()
         };
-        self.output_len += 1;
+        let (id, _) = bind_typed(cx, registry, name, version, WlOutput::VERSION)?;
+        *slot = Some(Output::new(id));
       }
       "zxdg_output_manager_v1" => {
-        let id = cx.alloc()?;
-        // only `logical_position`/`logical_size` are wanted.
-        bind(cx, name, interface, clamp_version(1, version), id)?;
-        self.global.xdg_output_manager_id = id;
+        self.global.xdg_output_manager_id =
+          Some(bind_typed(cx, registry, name, version, ZxdgOutputManagerV1::VERSION)?.0);
       }
       _ => (),
     }
@@ -289,21 +289,19 @@ impl GlobalHandler for State {
 }
 
 impl EventHandler for State {
-  fn handle_event(&mut self, _cx: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
+  fn handle_event(&mut self, cx: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
     let sender = msg.header.object_id;
-    let Some(out) = self.outputs[..self.output_len]
-      .iter_mut()
-      .find(|out| out.output_id == sender || out.xdg_output_id == sender)
+    let Some(out) =
+      self.outputs.iter_mut().flatten().find(|out| {
+        out.output_id.raw() == sender || out.xdg_output_id.map(Id::raw) == Some(sender)
+      })
     else {
       return Ok(());
     };
-    let completed = if out.output_id == sender {
-      State::handle_output_event(out, &msg)?
+    if out.output_id.raw() == sender {
+      State::handle_output_event(out, &msg, cx)?
     } else {
-      State::handle_xdg_output_event(out, &msg)?
-    };
-    if completed {
-      self.done_count += 1;
+      State::handle_xdg_output_event(out, &msg, cx)?
     }
     Ok(())
   }

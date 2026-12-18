@@ -1,14 +1,11 @@
 //! Direct syscall and process management helpers.
 
 use core::arch::{asm, naked_asm};
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::{c_char, c_int};
 use core::hint::unreachable_unchecked;
 use core::ptr;
 
 use rustix::io::Errno;
-
-use crate::env::{EnvLookup, get_env, get_envp};
-use crate::fmt_lite::StringOnStack;
 
 const SYS_FORK: usize = 57;
 const SYS_EXECVE: usize = 59;
@@ -24,68 +21,16 @@ fn check_ret(ret: isize) -> Result<usize, Errno> {
   }
 }
 
-#[inline]
-unsafe fn search_path_and_exec(
-  path: *const c_char,
-  argv: *const *const c_char,
-  envp: *const *const c_char,
-) -> Errno {
-  let empty_envp = [ptr::null::<c_char>()];
-  let envp = if envp.is_null() {
-    empty_envp.as_ptr()
-  } else {
-    envp
-  };
-  let cstr = unsafe { CStr::from_ptr(path) };
-  let bytes = cstr.to_bytes();
-
-  if bytes.contains(&b'/') {
-    return unsafe { execve(path, argv, envp) };
-  }
-
-  let mut path_buf = StringOnStack::<4096>::new();
-  let path_str = match get_env("PATH", &mut path_buf) {
-    EnvLookup::Found => path_buf.as_str(),
-    EnvLookup::Missing => "/usr/bin:/bin",
-    EnvLookup::TooLong => return Errno::TOOBIG,
-  };
-  let name = cstr.to_str().unwrap_or("");
-
-  let mut last_err = Errno::NOENT;
-
-  for dir in path_str.split(':') {
-    let dir = if dir.is_empty() { "." } else { dir };
-    let mut candidate = StringOnStack::<512>::new();
-    candidate.push(dir);
-    if !candidate.ends_with('/') {
-      candidate.push("/");
-    }
-    candidate.push(name);
-    // never exec a truncated path
-    if candidate.len() != dir.len() + usize::from(!dir.ends_with('/')) + name.len() {
-      if last_err == Errno::NOENT {
-        last_err = Errno::NAMETOOLONG;
-      }
-      continue;
-    }
-
-    let err = unsafe { execve(candidate.as_c_str().as_ptr(), argv, envp) };
-    if err == Errno::ACCESS {
-      last_err = Errno::ACCESS;
-    } else if err != Errno::NOENT {
-      return err;
-    }
-  }
-
-  last_err
-}
-
 pub enum Fork {
   Child,
   Parent(u32),
 }
 
 /// Execute a fork syscall.
+///
+/// # Errors
+///
+/// Returns an error if the `fork` syscall fails.
 pub fn fork() -> Result<Fork, Errno> {
   let ret: isize;
   unsafe {
@@ -107,7 +52,8 @@ pub fn fork() -> Result<Fork, Errno> {
 
 /// Execute an execve syscall.
 ///
-/// # SAFETY:
+/// # Safety
+///
 /// `path` must point to a null-terminated C string.
 /// `argv` and `envp` must point to null-terminated arrays of null-terminated string pointers.
 #[must_use]
@@ -131,35 +77,10 @@ pub unsafe fn execve(
     );
   }
   match check_ret(ret) {
-    // only returns errors
+    // SAFETY: only returns errors
     Ok(_) => unsafe { unreachable_unchecked() },
     Err(e) => e,
   }
-}
-
-/// Execute an execve syscall, searching `PATH` if `path` is not absolute.
-///
-/// # Safety
-/// `path` must point to a null-terminated C string.
-/// `argv` must point to a null-terminated array of null-terminated string pointers.
-#[must_use]
-pub unsafe fn execvp(path: *const c_char, argv: *const *const c_char) -> Errno {
-  unsafe { search_path_and_exec(path, argv, get_envp()) }
-}
-
-/// Execute an execve syscall, searching `PATH` if `path` is not absolute and passing
-/// additional environment pointed to by `envp`.
-///
-/// # Safety
-/// `path` must point to a null-terminated C string.
-/// `argv` must point to a null-terminated array of null-terminated string pointers.
-#[must_use]
-pub unsafe fn execvpe(
-  path: *const c_char,
-  argv: *const *const c_char,
-  envp: *const *const c_char,
-) -> Errno {
-  unsafe { search_path_and_exec(path, argv, envp) }
 }
 
 pub mod exit {
@@ -179,14 +100,6 @@ pub mod exit {
         options(nostack, noreturn)
       );
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-      unsafe extern "C" {
-        #[link_name = "exit"]
-        fn c_exit(status: core::ffi::c_int) -> !;
-      }
-      unsafe { c_exit(code) }
-    }
   }
 
   /// Write an error message to stderr and exit with code 1.
@@ -197,6 +110,7 @@ pub mod exit {
   }
 }
 
+#[cfg(target_arch = "x86_64")]
 pub mod signal {
   // this was a bit more complicated to figure out.
   // kernel expects a pointer to a kernel_sigaction struct so we define that. it carries the
@@ -215,9 +129,10 @@ pub mod signal {
   pub const SA_RESTORER: usize = 0x04000000;
   pub const SA_RESTART: usize = 0x10000000;
 
-  #[cfg(target_arch = "x86_64")]
+  // this is the return trampoline. its called by the kernel upon returning from a sigaction and
+  // restores control to our program
   #[unsafe(naked)]
-  pub unsafe extern "C" fn default_restorer() {
+  unsafe extern "C" fn default_restorer() {
     naked_asm!(
       "mov rax, 15", // SYS_rt_sigreturn
       "syscall"
@@ -236,15 +151,11 @@ pub mod signal {
     /// Construct a generic signal action.
     #[must_use]
     pub fn new(handler: usize, flags: usize) -> Self {
-      #[cfg(target_arch = "x86_64")]
       let (sa_flags, sa_restorer) = if handler == SIG_DFL || handler == SIG_IGN {
         (flags, 0)
       } else {
         (flags | SA_RESTORER, default_restorer as *const () as usize)
       };
-
-      #[cfg(not(target_arch = "x86_64"))]
-      let (sa_flags, sa_restorer) = (flags, 0);
 
       Self {
         sa_handler: handler,
@@ -256,6 +167,10 @@ pub mod signal {
   }
 
   /// Execute a sigaction syscall.
+  ///
+  /// # Safety
+  ///
+  /// dont worry about it
   pub unsafe fn sigaction(
     sig: i32,
     act: *const KernelSigaction,
@@ -280,6 +195,10 @@ pub mod signal {
   }
 
   /// Wrapper for sigaction call with `SA_RESTART` set.
+  ///
+  /// # Safety
+  ///
+  /// look just dont do anything dumb. the worst that can happen is your program crashes
   pub unsafe fn signal(sig: i32, handler: usize) -> Result<(), Errno> {
     let act = KernelSigaction::new(handler, SA_RESTART);
     unsafe { sigaction(sig, &raw const act, ptr::null_mut()) }

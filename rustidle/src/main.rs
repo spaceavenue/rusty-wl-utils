@@ -1,11 +1,10 @@
 #![no_std]
 #![no_main]
 
-pub mod config;
-pub mod error;
-pub mod state;
-
-use core::ffi::{c_char, c_int};
+mod config;
+mod error;
+mod state;
+use core::ffi::{CStr, c_char, c_int};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -14,14 +13,12 @@ use rustix::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{Access, access};
 use rustix::io::{Errno, read, write};
 use rustix::pipe::{PipeFlags, pipe_with};
-use shared::cli::Arg::Value;
-use shared::cli::{ArgParser, get_args_iter};
 use shared::exit::die;
-use shared::io::write_stderr;
+use shared::io::{write_stderr, write_stdout};
 use shared::signal::{KernelSigaction, SIG_IGN, SIGCHLD, SIGUSR1, sigaction, signal};
 use wllib::dispatch::dispatch_pending;
-use wllib::error::WireError::ConnectionClosed;
 use wllib::error::{SysError, SysResultExt};
+use wllib::protocols::wl_display::Requests as _;
 use wllib::registry::crawl;
 
 use crate::config::Config;
@@ -38,8 +35,10 @@ extern "C" fn handle_sigusr1(_sig: c_int) {
   }
 }
 
+const USAGE: &str = "Usage: rustidle <config-file>\n";
+
 fn write_usage() -> c_int {
-  write_stderr("Usage: rustidle <config-file>\n");
+  write_stderr(USAGE);
   1
 }
 
@@ -69,10 +68,15 @@ fn run(config_path: &str) -> Result<(), AppError> {
     }
   }
 
-  let mut conn = shared::connect_wayland()?;
+  let mut conn = shared::connect_wayland::<1024>()?;
   let config = Config::load(config_path)?;
   let mut state = State::init(config);
-  crawl(&mut conn, &mut state)?;
+  let registry = {
+    let (_, mut cx) = conn.split();
+    cx.display().get_registry(&mut cx)?
+  };
+  state.global.registry = Some(registry);
+  crawl(&mut conn, registry, &mut state)?;
   state.require_globals()?;
 
   state.create_notifications(&mut conn)?;
@@ -105,30 +109,27 @@ fn run(config_path: &str) -> Result<(), AppError> {
     }
 
     if wayland_ready {
-      match conn.fill() {
-        Ok(()) => {}
-        Err(ConnectionClosed) => break,
-        Err(e) => return Err(e.into()),
-      }
+      conn.fill()?;
     }
   }
-  Ok(())
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
-  if argc != 2 {
+fn main(argc: isize, argv: *const *mut c_char) -> c_int {
+  if argc != 2 || argv.is_null() {
     return write_usage();
   }
-  let args_iter = unsafe { get_args_iter(argc.cast_unsigned(), argv) };
-  let mut parser = ArgParser::new(args_iter);
-  let mut config_path = "";
+  let arg = unsafe { argv.add(1) };
+  if arg.is_null() {
+    return write_usage();
+  }
+  let Ok(config_path) = (unsafe { CStr::from_ptr(*arg).to_str() }) else {
+    return write_usage();
+  };
 
-  while let Some(arg) = parser.next_arg() {
-    let Value(path) = arg else {
-      return write_usage();
-    };
-    config_path = path;
+  if matches!(config_path, "-h" | "--help") {
+    write_stdout(USAGE);
+    return 0;
   }
 
   if access(config_path, Access::EXISTS).is_err() {

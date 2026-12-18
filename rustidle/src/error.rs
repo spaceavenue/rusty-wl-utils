@@ -1,11 +1,11 @@
-use shared::error::{write_sys_diagnostic, write_wire_diagnostic};
+use shared::error::write_wire_diagnostic;
 use shared::io::write_stderr;
 use wllib::error::{SysError, WireError};
 
 pub enum AppError {
   // A failure from the wayland transport/protocol layer.
   Wire(WireError),
-  // A syscall outside the wayland socket failed (memfd_create, mmap, pipe2, fork, ...).
+  // A syscall outside the wayland socket failed.
   Sys(SysError),
   // wl_seat or ext-idle-notify was not advertised.
   MissingGlobal,
@@ -20,10 +20,10 @@ pub enum AppError {
 }
 
 impl AppError {
-  pub fn write_diagnostic(&self) {
+  pub fn write_diagnostic(self) {
     match self {
       AppError::Wire(e) => write_wire_diagnostic("[rustidle]", e),
-      AppError::Sys(e) => write_sys_diagnostic("[rustidle]", e),
+      AppError::Sys(e) => write_wire_diagnostic("[rustidle]", e.into()),
       AppError::MissingGlobal => {
         write_stderr("[rustidle] compositor lacks wl_seat or ext-idle-notify\n");
       }
@@ -40,12 +40,6 @@ impl AppError {
 impl From<WireError> for AppError {
   fn from(e: WireError) -> Self {
     AppError::Wire(e)
-  }
-}
-
-impl From<wllib::wire::MessageError> for AppError {
-  fn from(e: wllib::wire::MessageError) -> Self {
-    AppError::Wire(WireError::Parse(e))
   }
 }
 

@@ -17,13 +17,14 @@
 //
 // command tokens are stored as *offsets* into the raw file buffer, not raw pointers.
 
-use core::{array, ptr};
+use core::ptr;
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::read;
+use shared::env::get_envp;
 use shared::exit;
 use shared::signal::{SIG_DFL, SIGCHLD, signal};
-use shared::syscall::{Fork, execvp, fork};
+use shared::syscall::{Fork, execve, fork};
 use wllib::error::SysResultExt;
 
 use crate::error::AppError;
@@ -51,8 +52,7 @@ pub struct Config {
   // Reserves its last byte as a guaranteed-zero sentinel (see `read_file`), so the final token
   // in the file is always NUL-terminated even without a trailing newline.
   raw: [u8; CONFIG_BUF_SIZE],
-  pub entries: [Entry; MAX_ENTRIES],
-  pub entry_len: usize,
+  pub entries: [Option<Entry>; MAX_ENTRIES],
 }
 
 impl Config {
@@ -63,8 +63,7 @@ impl Config {
 
     let mut config = Config {
       raw,
-      entries: array::from_fn(|_| Entry::default()),
-      entry_len: 0,
+      entries: [None; MAX_ENTRIES],
     };
     config.parse(len)?;
     Ok(config)
@@ -78,14 +77,15 @@ impl Config {
       Fork::Child => {
         // an ignored SIGCHLD survives exec and would break commands that wait on children
         let _ = unsafe { signal(SIGCHLD, SIG_DFL) };
+        // `argv[0]` is the program's own name, execve doesn't skip it
         let argv = [
           c"sh".as_ptr(),
           c"-c".as_ptr(),
           unsafe { self.raw.as_ptr().add(offset) }.cast(),
           ptr::null(),
         ];
-        let _ = unsafe { execvp(argv[0], argv.as_ptr()) };
-        // only reached if execvp fails
+        let _ = unsafe { execve(c"/bin/sh".as_ptr(), argv.as_ptr(), get_envp()) };
+        // only reached if execve fails
         exit::exit(1);
       }
       Fork::Parent(_) => {}
@@ -183,21 +183,17 @@ impl Config {
   fn create(&mut self, timeout_ms: u32, is_timeout: bool) -> Option<&mut Entry> {
     // find matching entries for the given timeout, but only if it's a resume entry. prevents
     // rolling multiple timeout entries with the same timeout into one.
-    if let Some(idx) = self.entries[..self.entry_len]
-      .iter()
-      .position(|e| e.timeout_ms == timeout_ms)
-      && !is_timeout
+    if !is_timeout
+      && let Some(idx) = self
+        .entries
+        .iter()
+        .position(|e| e.is_some_and(|e| e.timeout_ms == timeout_ms))
     {
-      return Some(&mut self.entries[idx]);
+      return self.entries[idx].as_mut();
     }
 
-    if self.entry_len >= MAX_ENTRIES {
-      return None;
-    }
-
-    self.entries[self.entry_len] = Entry::new(timeout_ms);
-    self.entry_len += 1;
-    Some(&mut self.entries[self.entry_len - 1])
+    let slot = self.entries.iter_mut().find(|e| e.is_none())?;
+    Some(slot.insert(Entry::new(timeout_ms)))
   }
 }
 

@@ -71,6 +71,13 @@ impl FmtLite for i32 {
   }
 }
 
+#[macro_export]
+macro_rules! append{
+  ($out:expr, $($val:expr),+ $(,)?) => {
+      $($crate::fmt_lite::FmtLite::append_to($val, &mut $out);)+
+  };
+}
+
 /// Fixed-capacity, always NUL-terminated string on stack. Text past capacity (`N - 1` bytes)
 /// is silently truncated on a character boundary. An embedded NUL ends the pushed text.
 #[derive(Clone, Copy)]
@@ -151,6 +158,14 @@ impl<const N: usize> StringOnStack<N> {
     if let Some(nul) = self.buf.get_mut(self.len) {
       *nul = 0;
     }
+  }
+}
+
+impl<const N: usize> core::fmt::Write for StringOnStack<N> {
+  // type Error = ();
+  fn write_str(&mut self, s: &str) -> core::fmt::Result {
+    let _ = self.push(s);
+    Ok(())
   }
 }
 

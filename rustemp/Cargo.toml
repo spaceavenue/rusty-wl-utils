@@ -6,5 +6,5 @@ edition.workspace = true
 [dependencies]
 libm = { workspace = true }
 rustix = { workspace = true, features = ["mm", "fs", "process"] }
-wllib = { workspace = true }
+wllib = { workspace = true, features = ["wlr"] }
 shared = { workspace = true }

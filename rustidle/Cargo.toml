@@ -5,5 +5,5 @@ edition.workspace = true
 
 [dependencies]
 rustix = { workspace = true, features = ["fs", "event", "pipe"] }
-wllib = { workspace = true }
+wllib = { workspace = true, features = ["staging"] }
 shared = { workspace = true }

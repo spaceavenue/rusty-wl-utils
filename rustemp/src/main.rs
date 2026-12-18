@@ -7,9 +7,10 @@ mod state;
 
 use core::ffi::{c_char, c_int};
 
-use shared::cli::{Arg, ArgParser, get_args_iter};
+use shared::cli::get_args_iter;
 use shared::io::{write_stderr, write_stdout};
 use state::{Config, State};
+use wllib::transport::Connection;
 
 use crate::error::AppError;
 
@@ -28,8 +29,10 @@ fn bad_value() -> ! {
   shared::exit::die("rustemp: invalid or no value supplied\n")
 }
 
-fn run(config: Config) -> Result<(), AppError> {
-  shared::daemon_runner(State::init(config), |conn, state| state.setup_outputs(conn))
+fn run<const N: usize>(config: Config) -> Result<(), AppError> {
+  shared::daemon_runner(State::init(config), |conn: &mut Connection<N>, state| {
+    state.setup_outputs(conn)
+  })
 }
 
 fn parse_f64(s: &str) -> Option<f64> {
@@ -49,47 +52,46 @@ fn parse_u32(s: &str) -> Option<u32> {
   s.parse::<u32>().ok()
 }
 
-fn parse_args<'a>(args_iter: impl Iterator<Item = &'a str>, config: &mut Config) -> Option<()> {
-  let mut parser = ArgParser::new(args_iter);
-  while let Some(arg) = parser.next_arg() {
+fn parse_args<'a>(mut args_iter: impl Iterator<Item = &'a str>, config: &mut Config) -> Option<()> {
+  while let Some(arg) = args_iter.next() {
     match arg {
-      Arg::Short('t') | Arg::Long("temp") => {
-        config.temp = parse_f64(parser.next_val()?)?;
+      "-t" | "--temp" => {
+        config.temp = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('k') | Arg::Long("black") => {
-        config.level_black = parse_f64(parser.next_val()?)?;
+      "-k" | "--black" => {
+        config.level_black = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('w') | Arg::Long("white") => {
-        config.level_white = parse_f64(parser.next_val()?)?;
+      "-w" | "--white" => {
+        config.level_white = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('g') | Arg::Long("gamma") => {
-        config.gamma = parse_f64(parser.next_val()?)?;
+      "-g" | "--gamma" => {
+        config.gamma = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('G') | Arg::Long("gain") => {
-        let (r, g, b) = parse_triplet(parser.next_val()?)?;
+      "-G" | "--gain" => {
+        let (r, g, b) = parse_triplet(args_iter.next()?)?;
         (config.gain_r, config.gain_g, config.gain_b) = (r, g, b);
       }
-      Arg::Short('O') | Arg::Long("offset") => {
-        let (r, g, b) = parse_triplet(parser.next_val()?)?;
+      "-O" | "--offset" => {
+        let (r, g, b) = parse_triplet(args_iter.next()?)?;
         (config.offset_r, config.offset_g, config.offset_b) = (r, g, b);
       }
-      Arg::Short('c') | Arg::Long("contrast") => {
-        config.contrast = parse_f64(parser.next_val()?)?;
+      "-c" | "--contrast" => {
+        config.contrast = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('b') | Arg::Long("brightness") => {
-        config.brightness = parse_f64(parser.next_val()?)?;
+      "-b" | "--brightness" => {
+        config.brightness = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('p') | Arg::Long("posterize") => {
-        config.posterize_levels = parse_u32(parser.next_val()?)?;
+      "-p" | "--posterize" => {
+        config.posterize_levels = parse_u32(args_iter.next()?)?;
       }
-      Arg::Short('s') | Arg::Long("solarize") => {
-        config.solarize_value = parse_f64(parser.next_val()?)?;
+      "-s" | "--solarize" => {
+        config.solarize_value = parse_f64(args_iter.next()?)?;
       }
-      Arg::Short('i') | Arg::Long("invert") => config.invert = true,
-      Arg::Short('x') | Arg::Long("no-red") => config.disable_r = true,
-      Arg::Short('y') | Arg::Long("no-green") => config.disable_g = true,
-      Arg::Short('z') | Arg::Long("no-blue") => config.disable_b = true,
-      Arg::Short('h') | Arg::Long("help") => {
+      "-i" | "--invert" => config.invert = true,
+      "-x" | "--no-red" => config.disable_r = true,
+      "-y" | "--no-green" => config.disable_g = true,
+      "-z" | "--no-blue" => config.disable_b = true,
+      "-h" | "--help" => {
         write_stdout(USAGE);
         shared::exit::exit(0);
       }
@@ -100,20 +102,19 @@ fn parse_args<'a>(args_iter: impl Iterator<Item = &'a str>, config: &mut Config)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
-  if argc <= 0 || argv.is_null() {
+fn main(argc: isize, argv: *const *mut c_char) -> c_int {
+  let Some(args_iter) = (unsafe { get_args_iter(argc.cast_unsigned(), argv) }) else {
     write_stderr(USAGE);
     return 1;
-  }
+  };
 
   let mut config = Config::default();
 
-  let args_iter = unsafe { get_args_iter(argc.cast_unsigned(), argv) };
   if parse_args(args_iter, &mut config).is_none() {
     bad_value()
   }
 
-  if let Err(e) = run(config) {
+  if let Err(e) = run::<1024>(config) {
     e.write_diagnostic();
     return 1;
   }

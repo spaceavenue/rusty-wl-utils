@@ -4,14 +4,10 @@ use core::ffi::{CStr, c_char};
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::{ptr, str};
 
-use rustix::fs::{Mode, OFlags, open};
-use rustix::io::{Errno, read};
 use wllib::error::WireError;
 use wllib::transport::{Connection, Io};
 
 use crate::fmt_lite::StringOnStack;
-
-const ENVIRON_BUF_SIZE: usize = 4096;
 
 static ENVP: AtomicPtr<*const c_char> = AtomicPtr::new(ptr::null_mut());
 
@@ -38,12 +34,10 @@ pub enum EnvLookup {
 pub fn get_env<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLookup {
   let envp = ENVP.load(Ordering::Acquire);
   if !envp.is_null() {
-    let found = scan_envp(envp, key, out);
-    if found != EnvLookup::Missing {
-      return found;
-    }
+    scan_envp(envp, key, out)
+  } else {
+    EnvLookup::Missing
   }
-  scan_proc_environ(key, out)
 }
 
 // copies a value into `out`, refusing to truncate it
@@ -78,48 +72,6 @@ fn scan_envp<const N: usize>(
   EnvLookup::Missing
 }
 
-fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLookup {
-  let Ok(fd) = open(c"/proc/self/environ", OFlags::RDONLY, Mode::empty()) else {
-    return EnvLookup::Missing;
-  };
-
-  let mut buf = [0u8; ENVIRON_BUF_SIZE];
-  let mut total = 0;
-
-  while total < buf.len() {
-    match read(&fd, &mut buf[total..]) {
-      Ok(0) => break,
-      Ok(n) => total += n,
-      Err(Errno::INTR) => continue,
-      Err(_) => break,
-    }
-  }
-
-  // if the buffer filled up, the last entry may be cut short, so drop it
-  if total == buf.len() {
-    total = buf.iter().rposition(|&b| b == 0).unwrap_or(0);
-  }
-
-  let key_bytes = key.as_bytes();
-
-  for entry in buf[..total].split(|&b| b == 0) {
-    let Some(val) = entry
-      .strip_prefix(key_bytes)
-      .and_then(|v| v.strip_prefix(b"="))
-    else {
-      continue;
-    };
-
-    let Ok(val_str) = str::from_utf8(val) else {
-      return EnvLookup::Missing;
-    };
-
-    return store(val_str, out);
-  }
-
-  EnvLookup::Missing
-}
-
 /// Resolves the Wayland socket path by checking `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
 /// Returns `false` if a needed variable is missing or the path would not fit.
 fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
@@ -151,11 +103,12 @@ fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
 }
 
 /// Resolves the Wayland socket path and connects to it.
-pub fn connect_wayland() -> Result<Connection, WireError> {
+pub fn connect_wayland<const N: usize>() -> Result<Connection<N>, WireError> {
   let mut path = StringOnStack::<128>::new();
   if !resolve_wayland_socket(&mut path) {
     return Err(WireError::InvalidPath);
   }
   let io = Io::connect(path.as_str())?;
-  Ok(Connection::from_io(io))
+  let conn = Connection::<N>::from_io(io);
+  Ok(conn)
 }

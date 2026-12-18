@@ -1,10 +1,13 @@
-use shared::io::write_stderr;
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
-use wllib::protocols::{ext_idle_notification_v1, ext_idle_notifier_v1};
-use wllib::registry::{GlobalHandler, bind, clamp_version};
+use wllib::object::{Id, Interface};
+use wllib::protocols::ext_idle_notification_v1::{Event, ExtIdleNotificationV1, Requests as _};
+use wllib::protocols::ext_idle_notifier_v1::{ExtIdleNotifierV1, Requests as _};
+use wllib::protocols::wl_registry::WlRegistry;
+use wllib::protocols::wl_seat::WlSeat;
+use wllib::registry::{GlobalHandler, bind_typed};
 use wllib::transport::{Connection, Ctx};
-use wllib::wire::{Message, Writer};
+use wllib::wire::Message;
 
 use crate::config::{Config, Entry, MAX_ENTRIES};
 use crate::error::AppError;
@@ -12,29 +15,32 @@ use crate::error::AppError;
 // tracks registered object ids
 #[derive(Default)]
 pub struct Global {
+  // the registry globals are bound through, set before the crawl
+  pub registry: Option<Id<WlRegistry>>,
   // wl_seat global id
-  pub seat_id: u32,
+  pub seat: Option<Id<WlSeat>>,
   // ext_idle_notifier global id
-  pub idle_notifier_id: u32,
+  pub idle_notifier: Option<Id<ExtIdleNotifierV1>>,
 }
 
-#[derive(Default)]
 pub struct Notification {
-  pub id: u32,
+  pub id: Option<Id<ExtIdleNotificationV1>>,
   pub entry: Entry,
 }
 
 pub struct State {
   pub global: Global,
   pub config: Config,
-  pub notifications: [Notification; MAX_ENTRIES],
+  // one slot per config entry, `None` where the config has none.
+  pub notifications: [Option<Notification>; MAX_ENTRIES],
 }
 
 impl State {
   #[must_use]
   pub fn init(config: Config) -> Self {
-    let mut notifications = core::array::from_fn(|_| Notification::default());
-    (0..config.entry_len).for_each(|i| notifications[i].entry = config.entries[i]);
+    let notifications = config
+      .entries
+      .map(|entry| entry.map(|entry| Notification { id: None, entry }));
 
     Self {
       global: Global::default(),
@@ -46,7 +52,7 @@ impl State {
   /// Check that needed globals were found after crawl.
   pub fn require_globals(&self) -> Result<(), AppError> {
     let g = &self.global;
-    if g.seat_id == 0 || g.idle_notifier_id == 0 {
+    if g.seat.is_none() || g.idle_notifier.is_none() {
       return Err(AppError::MissingGlobal);
     }
 
@@ -58,20 +64,15 @@ impl State {
     &mut self,
     conn: &mut Connection<N>,
   ) -> Result<(), AppError> {
-    for i in 0..self.config.entry_len {
-      let notif = &mut self.notifications[i];
-      let id = conn.alloc_id()?;
-      notif.id = id;
-
-      let mut msg = Writer::<20>::new(
-        self.global.idle_notifier_id,
-        ext_idle_notifier_v1::request::GET_IDLE_NOTIFICATION,
-      );
-      msg
-        .u32(id)
-        .u32(notif.entry.timeout_ms)
-        .u32(self.global.seat_id);
-      conn.send(msg.finish()?, &[])?;
+    let (_, mut cx) = conn.split();
+    let Some(notifier) = self.global.idle_notifier else {
+      return Ok(());
+    };
+    let Some(seat) = self.global.seat else {
+      return Ok(());
+    };
+    for notif in self.notifications.iter_mut().flatten() {
+      notif.id = Some(notifier.get_idle_notification(&mut cx, notif.entry.timeout_ms, seat)?);
     }
     Ok(())
   }
@@ -81,12 +82,10 @@ impl State {
     &mut self,
     conn: &mut Connection<N>,
   ) -> Result<(), AppError> {
-    for i in 0..self.config.entry_len {
-      let notif = &mut self.notifications[i];
-      if notif.id != 0 {
-        let mut msg = Writer::<8>::new(notif.id, ext_idle_notification_v1::request::DESTROY);
-        conn.send(msg.finish()?, &[])?;
-        notif.id = 0;
+    let (_, mut cx) = conn.split();
+    for notif in self.notifications.iter_mut().flatten() {
+      if let Some(notif_id) = notif.id.take() {
+        notif_id.destroy(&mut cx)?;
       }
     }
     Ok(())
@@ -98,25 +97,24 @@ impl GlobalHandler for State {
   // version and the server's advertised version
   fn on_global(
     &mut self,
-    conn: &mut Ctx<'_>,
+    cx: &mut Ctx<'_>,
     name: u32,
     interface: &str,
     version: u32,
   ) -> Result<(), WireError> {
+    let Some(registry) = self.global.registry else {
+      return Ok(());
+    };
     match interface {
       "wl_seat" => {
-        if self.global.seat_id != 0 {
-          write_stderr("failed to bind seat");
+        if self.global.seat.is_some() {
           return Ok(());
         }
-        let id = conn.alloc()?;
-        bind(conn, name, interface, clamp_version(1, version), id)?;
-        self.global.seat_id = id;
+        self.global.seat = Some(bind_typed(cx, registry, name, version, WlSeat::VERSION)?.0);
       }
       "ext_idle_notifier_v1" => {
-        let id = conn.alloc()?;
-        bind(conn, name, interface, clamp_version(2, version), id)?;
-        self.global.idle_notifier_id = id;
+        self.global.idle_notifier =
+          Some(bind_typed(cx, registry, name, version, ExtIdleNotifierV1::VERSION)?.0);
       }
       _ => {}
     }
@@ -125,13 +123,16 @@ impl GlobalHandler for State {
 }
 
 impl EventHandler for State {
-  fn handle_event(&mut self, _conn: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
-    for notif in &self.notifications {
-      if notif.id != msg.header.object_id {
+  fn handle_event(&mut self, cx: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
+    for notif in self.notifications.iter().flatten() {
+      if notif.id.map(Id::raw) != Some(msg.header.object_id) {
         continue;
       }
-      match msg.header.opcode {
-        ext_idle_notification_v1::event::IDLED => {
+      let Some(event) = Event::parse(&msg, cx)? else {
+        return Ok(());
+      };
+      match event {
+        Event::Idled => {
           if let Some(argv) = notif.entry.idle_argv
             && let Err(e) = self.config.spawn(argv)
           {
@@ -139,7 +140,7 @@ impl EventHandler for State {
           }
           return Ok(());
         }
-        ext_idle_notification_v1::event::RESUMED => {
+        Event::Resumed => {
           if let Some(argv) = notif.entry.resume_argv
             && let Err(e) = self.config.spawn(argv)
           {
@@ -147,7 +148,6 @@ impl EventHandler for State {
           }
           return Ok(());
         }
-        _ => (),
       }
     }
     Ok(())

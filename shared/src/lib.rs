@@ -14,5 +14,5 @@ pub mod syscall;
 
 pub use daemon::{Daemon, daemon_runner};
 pub use env::connect_wayland;
-pub use error::{ConnectionExt, CtxExt, write_sys_diagnostic, write_wire_diagnostic};
-pub use syscall::{execvp, execvpe, exit, fork, signal};
+pub use error::write_wire_diagnostic;
+pub use syscall::{exit, fork, signal};

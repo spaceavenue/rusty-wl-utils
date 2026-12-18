@@ -1,52 +1,63 @@
 use rustix::fd::AsFd;
 use shared::Daemon;
-use shared::fmt_lite::StringOnStack;
 use shared::io::write_stderr;
 use shared::registry::{RegistryEvent, handle_registry_event};
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
-use wllib::protocols::{
-  wl_compositor, wl_output, wl_shm, wl_shm_pool, wl_surface, zwlr_layer_shell_v1,
-  zwlr_layer_surface_v1,
-};
-use wllib::registry::{GlobalHandler, bind, clamp_version};
+use wllib::object::{Id, Interface};
+use wllib::protocols::wl_buffer::{Requests as _, WlBuffer};
+use wllib::protocols::wl_compositor::{Requests as _, WlCompositor};
+use wllib::protocols::wl_output::{Requests as _, WlOutput};
+use wllib::protocols::wl_registry::WlRegistry;
+use wllib::protocols::wl_shm::{Format, Requests as _, WlShm};
+use wllib::protocols::wl_shm_pool::Requests as _;
+use wllib::protocols::wl_surface::{Requests as _, WlSurface};
+use wllib::protocols::zwlr_layer_shell_v1::{Layer, Requests as _, ZwlrLayerShellV1};
+use wllib::protocols::zwlr_layer_surface_v1::{Anchor, Event, Requests as _, ZwlrLayerSurfaceV1};
+use wllib::registry::{GlobalHandler, bind_typed};
 use wllib::transport::{Connection, Ctx};
-use wllib::wire::{Message, Writer};
+use wllib::wire::Message;
 
 use crate::error::AppError;
 use crate::image;
 
 const MAX_OUTPUTS: usize = 8;
-const WL_BUFFER_DESTROY: u16 = 0;
 
 // tracks registered object ids
 #[derive(Default)]
 pub struct Global {
+  // the registry globals are bound through, set before the crawl
+  pub registry: Option<Id<WlRegistry>>,
   // wl_compositor global id
-  pub compositor_id: u32,
+  pub compositor: Option<Id<WlCompositor>>,
   // wl_shm global id
-  pub shm_id: u32,
+  pub shm: Option<Id<WlShm>>,
   // zwlr_layer_shell_v1 global id
-  pub layer_shell_id: u32,
+  pub layer_shell: Option<Id<ZwlrLayerShellV1>>,
+}
+
+// what is drawn on an output
+pub struct Surface {
+  pub wl_surface: Id<WlSurface>,
+  pub layer_surface: Id<ZwlrLayerSurfaceV1>,
+  pub buffer: Option<Id<WlBuffer>>,
+  // size of the attached buffer, (0, 0) until the first configure
+  pub size: (u32, u32),
 }
 
 // abstration around wl_output
-#[derive(Default)]
 pub struct Output {
-  pub global_name: u32,
-  pub output_id: u32,
-  pub output_version: u32,
-  pub wl_surface_id: u32,
-  pub layer_surface_id: u32,
-  pub buffer_id: u32,
-  pub size: (u32, u32),
+  pub name: u32,
+  pub id: Id<WlOutput>,
+  pub version: u32,
+  pub surface: Option<Surface>,
 }
 
 // config
 pub struct Config {
-  pub image_path: StringOnStack<256>,
-  pub command: StringOnStack<512>,
-  pub namespace: StringOnStack<256>,
+  pub image_path: &'static str,
+  pub command: &'static str,
+  pub namespace: &'static str,
   pub fill: bool,
 }
 
@@ -54,9 +65,9 @@ pub struct Config {
 impl Default for Config {
   fn default() -> Self {
     Self {
-      image_path: StringOnStack::new(),
-      command: StringOnStack::new(),
-      namespace: *StringOnStack::new().push("wallpaper"),
+      image_path: "",
+      command: "",
+      namespace: "wallpaper",
       fill: false,
     }
   }
@@ -64,7 +75,8 @@ impl Default for Config {
 
 pub struct State {
   pub global: Global,
-  pub outputs: [Output; MAX_OUTPUTS],
+  // `None` marks a free slot
+  pub outputs: [Option<Output>; MAX_OUTPUTS],
   pub config: Config,
   pub fatal: Option<AppError>,
 }
@@ -74,7 +86,7 @@ impl State {
   pub fn init(config: Config) -> Self {
     Self {
       global: Global::default(),
-      outputs: core::array::from_fn(|_| Output::default()),
+      outputs: core::array::from_fn(|_| None),
       config,
       fatal: None,
     }
@@ -86,7 +98,7 @@ impl State {
     conn: &mut Connection<N>,
   ) -> Result<(), AppError> {
     let g = &self.global;
-    if g.compositor_id == 0 || g.shm_id == 0 || g.layer_shell_id == 0 {
+    if g.compositor.is_none() || g.shm.is_none() || g.layer_shell.is_none() {
       return Err(AppError::MissingGlobal);
     }
     self.create_missing_surfaces(&mut conn.split().1)?;
@@ -95,98 +107,69 @@ impl State {
 
   // gives each bound output a layer surface if it doesnt have one.
   fn create_missing_surfaces(&mut self, cx: &mut Ctx<'_>) -> Result<(), WireError> {
-    if self.global.compositor_id == 0 || self.global.layer_shell_id == 0 {
+    let (Some(compositor), Some(layer_shell)) = (self.global.compositor, self.global.layer_shell)
+    else {
       return Ok(());
-    }
-    for out in &mut self.outputs {
-      if out.output_id == 0 || out.wl_surface_id != 0 {
+    };
+    for out in self.outputs.iter_mut().flatten() {
+      if out.surface.is_some() {
         continue;
       }
-      let surf_id = cx.alloc()?;
-      let layer_surf_id = cx.alloc()?;
 
-      let mut surf_msg = Writer::<12>::new(
-        self.global.compositor_id,
-        wl_compositor::request::CREATE_SURFACE,
-      );
-      cx.send(surf_msg.u32(surf_id).finish()?, &[])?;
-
-      let mut ls_msg = Writer::<284>::new(
-        self.global.layer_shell_id,
-        zwlr_layer_shell_v1::request::GET_LAYER_SURFACE,
-      );
-      ls_msg
-        .u32(layer_surf_id)
-        .u32(surf_id)
-        .u32(out.output_id)
-        .u32(zwlr_layer_shell_v1::layer::BACKGROUND)
-        .str(self.config.namespace.as_str());
-      cx.send(ls_msg.finish()?, &[])?;
-
-      let mut anchor_msg =
-        Writer::<12>::new(layer_surf_id, zwlr_layer_surface_v1::request::SET_ANCHOR);
-      cx.send(
-        anchor_msg
-          .u32(zwlr_layer_surface_v1::anchor::ALL)
-          .finish()?,
-        &[],
+      let surface = compositor.create_surface(cx)?;
+      let layer = layer_shell.get_layer_surface(
+        cx,
+        surface,
+        Some(out.id),
+        Layer::Background,
+        self.config.namespace,
       )?;
 
-      let mut ex_msg = Writer::<12>::new(
-        layer_surf_id,
-        zwlr_layer_surface_v1::request::SET_EXCLUSIVE_ZONE,
-      );
-      cx.send(ex_msg.i32(-1).finish()?, &[])?;
+      layer.set_anchor(cx, Anchor::all())?;
+      layer.set_exclusive_zone(cx, -1)?;
 
-      let mut attach_msg = Writer::<20>::new(surf_id, wl_surface::request::ATTACH);
-      cx.send(attach_msg.u32(0).i32(0).i32(0).finish()?, &[])?;
+      surface.attach(cx, None, 0, 0)?;
+      surface.commit(cx)?;
 
-      let mut commit_msg = Writer::<8>::new(surf_id, wl_surface::request::COMMIT);
-      cx.send(commit_msg.finish()?, &[])?;
-
-      out.wl_surface_id = surf_id;
-      out.layer_surface_id = layer_surf_id;
+      out.surface = Some(Surface {
+        wl_surface: surface,
+        layer_surface: layer,
+        buffer: None,
+        size: (0, 0),
+      });
     }
     Ok(())
   }
 
   // destroys everything drawn on an output, keeping the output itself bound
-  fn destroy_surface(cx: &Ctx<'_>, out: &mut Output) -> Result<(), WireError> {
+  fn destroy_surface(cx: &mut Ctx<'_>, out: &mut Output) -> Result<(), WireError> {
+    let Some(surface) = out.surface.take() else {
+      return Ok(());
+    };
     // the layer surface has to go before its wl_surface
-    for (id, opcode) in [
-      (
-        out.layer_surface_id,
-        zwlr_layer_surface_v1::request::DESTROY,
-      ),
-      (out.wl_surface_id, wl_surface::request::DESTROY),
-      (out.buffer_id, WL_BUFFER_DESTROY),
-    ] {
-      if id != 0 {
-        cx.send(Writer::<8>::new(id, opcode).finish()?, &[])?;
-      }
+    surface.layer_surface.destroy(cx)?;
+    surface.wl_surface.destroy(cx)?;
+    if let Some(buffer) = surface.buffer {
+      buffer.destroy(cx)?;
     }
-    out.layer_surface_id = 0;
-    out.wl_surface_id = 0;
-    out.buffer_id = 0;
-    out.size = (0, 0);
     Ok(())
   }
 
   // the output was unplugged, free its slot
-  fn remove_output(&mut self, cx: &Ctx<'_>, name: u32) -> Result<(), WireError> {
-    let Some(out) = self
+  fn remove_output(&mut self, cx: &mut Ctx<'_>, name: u32) -> Result<(), WireError> {
+    let Some(slot) = self
       .outputs
       .iter_mut()
-      .find(|out| out.output_id != 0 && out.global_name == name)
+      .find(|out| out.as_ref().is_some_and(|out| out.name == name))
     else {
       return Ok(());
     };
-    Self::destroy_surface(cx, out)?;
-    if out.output_version >= 3 {
-      let mut release = Writer::<8>::new(out.output_id, wl_output::request::RELEASE);
-      cx.send(release.finish()?, &[])?;
+    if let Some(mut out) = slot.take() {
+      Self::destroy_surface(cx, &mut out)?;
+      if out.version >= 3 {
+        out.id.release(cx)?;
+      }
     }
-    *out = Output::default();
     Ok(())
   }
 
@@ -195,82 +178,59 @@ impl State {
   fn handle_layer_surface(
     cx: &mut Ctx<'_>,
     out: &mut Output,
-    config: &Config,
-    shm_id: u32,
     msg: Message<'_>,
+    shm: Option<Id<WlShm>>,
+    config: &Config,
   ) -> Result<(), AppError> {
-    let mut r = msg.args();
-    let serial = r.u32()?;
-    let width = r.u32()?;
-    let height = r.u32()?;
+    let Some(event) = Event::parse(&msg, cx)? else {
+      return Ok(());
+    };
+    let (serial, width, height) = match event {
+      Event::Configure {
+        serial,
+        width,
+        height,
+      } => (serial, width, height),
+      Event::Closed => return Self::destroy_surface(cx, out).map_err(AppError::from),
+    };
+    let Some(surface) = out.surface.as_mut() else {
+      return Ok(());
+    };
+    let Some(shm) = shm else {
+      return Ok(());
+    };
 
-    // acknowledge the layer surface configuration
-    let layer_surface_id = out.layer_surface_id;
-    let mut w_ack = Writer::<12>::new(
-      layer_surface_id,
-      zwlr_layer_surface_v1::request::ACK_CONFIGURE,
-    );
-    cx.send(w_ack.u32(serial).finish()?, &[])?;
+    surface.layer_surface.ack_configure(cx, serial)?;
 
     if width == 0 || height == 0 {
       return Err(AppError::InvalidOutputDimension);
     }
 
     // the attached buffer already has this size, committing applies the ack
-    if out.size == (width, height) {
-      let mut w_commit = Writer::<8>::new(out.wl_surface_id, wl_surface::request::COMMIT);
-      cx.send(w_commit.finish()?, &[])?;
+    if surface.size == (width, height) {
+      surface.wl_surface.commit(cx)?;
       return Ok(());
     }
 
-    // get the fd containing the scaled image data
     let fd = image::get_image_fd(width, height, config)?;
 
-    let pool_id = cx.alloc()?;
-    let buffer_id = cx.alloc()?;
+    let pool = shm.create_pool(cx, fd.as_fd(), (width * height * 4) as i32)?;
     let stride = (width * 4) as i32;
+    let buffer =
+      pool.create_buffer(cx, 0, width as i32, height as i32, stride, Format::Argb8888)?;
+    pool.destroy(cx)?;
 
-    // create a shared memory pool
-    let mut w_pool = Writer::<16>::new(shm_id, wl_shm::request::CREATE_POOL);
-    w_pool.u32(pool_id).i32((width * height * 4) as i32);
-    cx.send(w_pool.finish()?, &[fd.as_fd()])?;
-
-    // create a wl_buffer from the pool
-    let mut w_buf = Writer::<32>::new(pool_id, wl_shm_pool::request::CREATE_BUFFER);
-    w_buf
-      .u32(buffer_id)
-      .i32(0) // offset
-      .i32(width as i32)
-      .i32(height as i32)
-      .i32(stride)
-      .u32(wl_shm::format::ARGB8888);
-    cx.send(w_buf.finish()?, &[])?;
-
-    // destroy the pool object, buffer remains valid tho
-    let mut w_destroy = Writer::<8>::new(pool_id, wl_shm_pool::request::DESTROY);
-    cx.send(w_destroy.finish()?, &[])?;
-
-    let old_buffer_id = core::mem::replace(&mut out.buffer_id, buffer_id);
-    if old_buffer_id != 0 {
-      let mut w_old = Writer::<8>::new(old_buffer_id, WL_BUFFER_DESTROY);
-      cx.send(w_old.finish()?, &[])?;
+    if let Some(old_buffer) = surface.buffer.replace(buffer) {
+      old_buffer.destroy(cx)?;
     }
-    let wl_surface_id = out.wl_surface_id;
 
-    let mut w_attach = Writer::<20>::new(wl_surface_id, wl_surface::request::ATTACH);
-    w_attach.u32(buffer_id).i32(0).i32(0);
-    cx.send(w_attach.finish()?, &[])?;
+    surface.wl_surface.attach(cx, Some(buffer), 0, 0)?;
+    surface
+      .wl_surface
+      .damage_buffer(cx, 0, 0, width as i32, height as i32)?;
+    surface.wl_surface.commit(cx)?;
 
-    // mark the entire surface as damaged
-    let mut w_dmg = Writer::<24>::new(wl_surface_id, wl_surface::request::DAMAGE_BUFFER);
-    w_dmg.i32(0).i32(0).i32(width as i32).i32(height as i32);
-    cx.send(w_dmg.finish()?, &[])?;
-
-    // commit the state changes to the surface
-    let mut w_commit = Writer::<8>::new(wl_surface_id, wl_surface::request::COMMIT);
-    cx.send(w_commit.finish()?, &[])?;
-
-    out.size = (width, height);
+    surface.size = (width, height);
 
     Ok(())
   }
@@ -286,36 +246,33 @@ impl GlobalHandler for State {
     interface: &str,
     version: u32,
   ) -> Result<(), WireError> {
+    let Some(registry) = self.global.registry else {
+      return Ok(());
+    };
     match interface {
       "wl_compositor" => {
-        let id = cx.alloc()?;
-        bind(cx, name, interface, clamp_version(7, version), id)?;
-        self.global.compositor_id = id;
+        self.global.compositor =
+          Some(bind_typed(cx, registry, name, version, WlCompositor::VERSION)?.0);
       }
       "wl_shm" => {
-        let id = cx.alloc()?;
-        bind(cx, name, interface, clamp_version(2, version), id)?;
-        self.global.shm_id = id;
+        self.global.shm = Some(bind_typed::<WlShm>(cx, registry, name, version, WlShm::VERSION)?.0);
       }
       "zwlr_layer_shell_v1" => {
-        let id = cx.alloc()?;
-        bind(cx, name, interface, clamp_version(5, version), id)?;
-        self.global.layer_shell_id = id;
+        self.global.layer_shell =
+          Some(bind_typed(cx, registry, name, version, ZwlrLayerShellV1::VERSION)?.0);
       }
       "wl_output" => {
-        let Some(out) = self.outputs.iter_mut().find(|out| out.output_id == 0) else {
+        let Some(slot) = self.outputs.iter_mut().find(|out| out.is_none()) else {
           write_stderr("Maximum outputs limit reached\n");
           return Ok(());
         };
-        let id = cx.alloc()?;
-        let version = clamp_version(4, version);
-        bind(cx, name, interface, version, id)?;
-        *out = Output {
-          global_name: name,
-          output_id: id,
-          output_version: version,
-          ..Default::default()
-        };
+        let (id, version) = bind_typed(cx, registry, name, version, WlOutput::VERSION)?;
+        *slot = Some(Output {
+          name,
+          id,
+          version,
+          surface: None,
+        });
       }
       _ => {}
     }
@@ -327,6 +284,10 @@ impl Daemon<AppError> for State {
   fn take_fatal(&mut self) -> Option<AppError> {
     self.fatal.take()
   }
+
+  fn set_registry(&mut self, registry: Id<WlRegistry>) {
+    self.global.registry = Some(registry);
+  }
 }
 
 impl EventHandler for State {
@@ -335,28 +296,22 @@ impl EventHandler for State {
     if self.fatal.is_some() {
       return Ok(());
     }
-    if let Some(event) = handle_registry_event(self, cx, &msg)? {
+    if let Some(event) = handle_registry_event(self, self.global.registry, cx, &msg)? {
       return match event {
         RegistryEvent::Added => self.create_missing_surfaces(cx),
         RegistryEvent::Removed(name) => self.remove_output(cx, name),
       };
     }
-    let Some(out) = self
-      .outputs
-      .iter_mut()
-      .find(|out| out.layer_surface_id != 0 && out.layer_surface_id == msg.header.object_id)
-    else {
+    let Some(out) = self.outputs.iter_mut().flatten().find(|out| {
+      out
+        .surface
+        .as_ref()
+        .is_some_and(|s| s.layer_surface.raw() == msg.header.object_id)
+    }) else {
       return Ok(());
     };
-    match msg.header.opcode {
-      zwlr_layer_surface_v1::event::CONFIGURE => {
-        if let Err(e) = State::handle_layer_surface(cx, out, &self.config, self.global.shm_id, msg)
-        {
-          self.fatal = Some(e);
-        }
-      }
-      zwlr_layer_surface_v1::event::CLOSED => Self::destroy_surface(cx, out)?,
-      _ => {}
+    if let Err(e) = Self::handle_layer_surface(cx, out, msg, self.global.shm, &self.config) {
+      self.fatal = Some(e);
     }
     Ok(())
   }

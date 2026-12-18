@@ -4,5 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-wllib = { workspace = true }
+wllib = { workspace = true, features = ["unstable"] }
 shared = { workspace = true }

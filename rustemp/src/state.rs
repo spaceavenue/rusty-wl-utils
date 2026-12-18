@@ -4,13 +4,16 @@ use shared::io::write_stderr;
 use shared::registry::{RegistryEvent, handle_registry_event};
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
-use wllib::protocols::wl_display::{self, DISPLAY_ID};
-use wllib::protocols::{
-  wl_callback, wl_output, zwlr_gamma_control_manager_v1, zwlr_gamma_control_v1,
-};
-use wllib::registry::{GlobalHandler, bind, clamp_version};
+use wllib::object::{Id, Interface};
+use wllib::protocols::wl_callback::{self, WlCallback};
+use wllib::protocols::wl_display::Requests as _;
+use wllib::protocols::wl_output::{Requests as _, WlOutput};
+use wllib::protocols::wl_registry::WlRegistry;
+use wllib::protocols::zwlr_gamma_control_manager_v1::{Requests as _, ZwlrGammaControlManagerV1};
+use wllib::protocols::zwlr_gamma_control_v1::{Event, Requests as _, ZwlrGammaControlV1};
+use wllib::registry::{GlobalHandler, bind_typed};
 use wllib::transport::{Connection, Ctx};
-use wllib::wire::{Message, Writer};
+use wllib::wire::Message;
 
 use crate::error::AppError;
 use crate::gamma;
@@ -20,21 +23,20 @@ const MAX_OUTPUTS: usize = 8;
 // tracks registered object ids
 #[derive(Default)]
 pub struct Global {
-  // wl_compositor global id
-  pub compositor_id: u32,
-  // zwlr_layer_shell_v1 global id
-  pub gamma_manager_id: u32,
+  // the registry globals are bound through, set before the crawl
+  pub registry: Option<Id<WlRegistry>>,
+  // zwlr_gamma_control_manager_v1 global id
+  pub gamma_manager: Option<Id<ZwlrGammaControlManagerV1>>,
 }
 
 // abstration around wl_output
-#[derive(Default)]
 pub struct Output {
-  pub global_name: u32,
-  pub output_id: u32,
-  pub output_version: u32,
-  pub gamma_control_id: u32,
+  pub name: u32,
+  pub id: Id<WlOutput>,
+  pub version: u32,
+  pub gamma_control: Option<Id<ZwlrGammaControlV1>>,
   // pending wl_display::sync callback after a `failed` event
-  pub failed_check_id: u32,
+  pub failed_check: Option<Id<WlCallback>>,
 }
 
 // config
@@ -97,7 +99,7 @@ impl Default for Config {
 
 pub struct State {
   pub global: Global,
-  pub outputs: [Output; MAX_OUTPUTS],
+  pub outputs: [Option<Output>; MAX_OUTPUTS],
   pub config: Config,
   pub fatal: Option<AppError>,
 }
@@ -106,7 +108,7 @@ impl State {
   pub fn init(config: Config) -> Self {
     Self {
       global: Global::default(),
-      outputs: core::array::from_fn(|_| Output::default()),
+      outputs: core::array::from_fn(|_| None),
       config,
       fatal: None,
     }
@@ -116,7 +118,7 @@ impl State {
     &mut self,
     conn: &mut Connection<N>,
   ) -> Result<(), AppError> {
-    if self.global.gamma_manager_id == 0 {
+    if self.global.gamma_manager.is_none() {
       return Err(AppError::MissingGlobal);
     }
     self.create_missing_controls(&mut conn.split().1)?;
@@ -125,82 +127,58 @@ impl State {
 
   // requests gamma control for every bound output that lacks it.
   fn create_missing_controls(&mut self, cx: &mut Ctx<'_>) -> Result<(), WireError> {
-    if self.global.gamma_manager_id == 0 {
+    let Some(gamma_manager) = self.global.gamma_manager else {
       return Ok(());
-    }
-    for out in &mut self.outputs {
-      if out.output_id == 0 || out.gamma_control_id != 0 {
+    };
+    for out in self.outputs.iter_mut().flatten() {
+      if out.gamma_control.is_some() {
         continue;
       }
-      // alloc ids for the new gamma control objects.
-      let gamma_ctrl_id = cx.alloc()?;
-
-      let mut w = Writer::<16>::new(
-        self.global.gamma_manager_id,
-        zwlr_gamma_control_manager_v1::request::GET_GAMMA_CONTROL,
-      );
-      w.u32(gamma_ctrl_id).u32(out.output_id);
-
-      // request gamma control
-      cx.send(w.finish()?, &[])?;
-
-      // store the allocated ids back into our Output instance
-      out.gamma_control_id = gamma_ctrl_id;
+      out.gamma_control = Some(gamma_manager.get_gamma_control(cx, out.id)?);
     }
     Ok(())
   }
 
   // the output was unplugged, free its slot
-  fn remove_output(&mut self, cx: &Ctx<'_>, name: u32) -> Result<(), WireError> {
-    let Some(out) = self
+  fn remove_output(&mut self, cx: &mut Ctx<'_>, name: u32) -> Result<(), WireError> {
+    let Some(slot) = self
       .outputs
       .iter_mut()
-      .find(|out| out.output_id != 0 && out.global_name == name)
+      .find(|out| out.as_ref().is_some_and(|out| out.name == name))
     else {
       return Ok(());
     };
-    if out.gamma_control_id != 0 {
-      let mut w = Writer::<8>::new(
-        out.gamma_control_id,
-        zwlr_gamma_control_v1::request::DESTROY,
-      );
-      cx.send(w.finish()?, &[])?;
+    if let Some(out) = slot.take() {
+      if let Some(gamma_ctrl) = out.gamma_control {
+        gamma_ctrl.destroy(cx)?;
+      }
+      if out.version >= 3 {
+        out.id.release(cx)?;
+      }
     }
-    if out.output_version >= 3 {
-      let mut w = Writer::<8>::new(out.output_id, wl_output::request::RELEASE);
-      cx.send(w.finish()?, &[])?;
-    }
-    *out = Output::default();
     Ok(())
   }
 
   // zwlr_gamma_control_v1::gamma_size(size)
   fn handle_gamma_size(
-    &self,
-    conn: &mut Ctx<'_>,
+    cx: &mut Ctx<'_>,
     out: &Output,
+    size: u32,
     config: &Config,
-    msg: Message<'_>,
   ) -> Result<(), AppError> {
-    let mut r = msg.args();
+    // get the fd containing the gamma table
+    let fd = gamma::get_gamma_table_fd(size as usize, config)?;
 
-    let size = r.u32()? as usize;
+    if let Some(gamma_ctrl) = out.gamma_control {
+      gamma_ctrl.set_gamma(cx, fd.as_fd())?;
+    }
 
-    // get the fd containing the scaled image data
-    let fd = gamma::get_gamma_table_fd(size, config)?;
-    let gamma_control_id = out.gamma_control_id;
-
-    let mut w = Writer::<8>::new(gamma_control_id, zwlr_gamma_control_v1::request::SET_GAMMA);
-
-    // set gamma table
-    conn.send(w.finish()?, &[fd.as_fd()])?;
     Ok(())
   }
 }
 
 impl GlobalHandler for State {
-  // bind globals matching interfaces we want. we bind to the minimum of the client's wanted
-  // version and the server's advertised version
+  // bind globals matching interfaces we want. we bind to the latest version.
   fn on_global(
     &mut self,
     conn: &mut Ctx<'_>,
@@ -208,31 +186,36 @@ impl GlobalHandler for State {
     interface: &str,
     version: u32,
   ) -> Result<(), WireError> {
+    let Some(registry) = self.global.registry else {
+      return Ok(());
+    };
     match interface {
-      "wl_compositor" => {
-        let id = conn.alloc()?;
-        bind(conn, name, interface, clamp_version(7, version), id)?;
-        self.global.compositor_id = id;
-      }
       "zwlr_gamma_control_manager_v1" => {
-        let id = conn.alloc()?;
-        bind(conn, name, interface, clamp_version(1, version), id)?;
-        self.global.gamma_manager_id = id;
+        self.global.gamma_manager = Some(
+          bind_typed(
+            conn,
+            registry,
+            name,
+            version,
+            ZwlrGammaControlManagerV1::VERSION,
+          )?
+          .0,
+        );
       }
       "wl_output" => {
-        let Some(out) = self.outputs.iter_mut().find(|out| out.output_id == 0) else {
-          write_stderr("Maximum outputs limit reached\n");
+        let Some(slot) = self.outputs.iter_mut().find(|out| out.is_none()) else {
+          write_stderr("[rustemp] Maximum outputs limit reached\n");
           return Ok(());
         };
-        let id = conn.alloc()?;
-        let version = clamp_version(4, version);
-        bind(conn, name, interface, version, id)?;
-        *out = Output {
-          global_name: name,
-          output_id: id,
-          output_version: version,
-          ..Default::default()
-        };
+
+        let (id, version) = bind_typed(conn, registry, name, version, WlOutput::VERSION)?;
+        *slot = Some(Output {
+          name,
+          id,
+          version,
+          gamma_control: None,
+          failed_check: None,
+        });
       }
       _ => (),
     }
@@ -244,50 +227,52 @@ impl Daemon<AppError> for State {
   fn take_fatal(&mut self) -> Option<AppError> {
     self.fatal.take()
   }
+
+  fn set_registry(&mut self, registry: Id<WlRegistry>) {
+    self.global.registry = Some(registry);
+  }
 }
 
 impl EventHandler for State {
-  fn handle_event(&mut self, conn: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
+  fn handle_event(&mut self, cx: &mut Ctx<'_>, msg: Message<'_>) -> Result<(), WireError> {
     // don't start more work once we're on the way out
     if self.fatal.is_some() {
       return Ok(());
     }
-    if let Some(event) = handle_registry_event(self, conn, &msg)? {
+    if let Some(event) = handle_registry_event(self, self.global.registry, cx, &msg)? {
       return match event {
-        RegistryEvent::Added => self.create_missing_controls(conn),
-        RegistryEvent::Removed(name) => self.remove_output(conn, name),
+        RegistryEvent::Added => self.create_missing_controls(cx),
+        RegistryEvent::Removed(name) => self.remove_output(cx, name),
       };
     }
     let object_id = msg.header.object_id;
-    for i in 0..MAX_OUTPUTS {
-      let Some(out) = self.outputs.get(i).filter(|out| out.output_id != 0) else {
-        continue;
-      };
+    for out in self.outputs.iter_mut().flatten() {
       // the compositor has caught up since `failed`, and the output was not removed
-      if out.failed_check_id == object_id && msg.header.opcode == wl_callback::event::DONE {
-        self.fatal = Some(AppError::GammaControlFailed);
-        break;
-      }
-      if out.gamma_control_id != object_id {
+      if out.failed_check.map(Id::raw) == Some(object_id) {
+        if let Some(wl_callback::Event::Done { .. }) = wl_callback::Event::parse(&msg, cx)? {
+          self.fatal = Some(AppError::GammaControlFailed);
+          break;
+        }
         continue;
       }
-      match msg.header.opcode {
-        zwlr_gamma_control_v1::event::GAMMA_SIZE => {
-          if let Err(e) = self.handle_gamma_size(conn, out, &self.config, msg) {
+      if out.gamma_control.map(Id::raw) != Some(object_id) {
+        continue;
+      }
+      let Some(event) = Event::parse(&msg, cx)? else {
+        return Ok(());
+      };
+
+      match event {
+        Event::GammaSize { size } => {
+          if let Err(e) = Self::handle_gamma_size(cx, out, size, &self.config) {
             self.fatal = Some(e);
           }
         }
         // `failed` is also sent when an output is unplugged, possibly before the registry says
         // so. round-trip first, a removal will have arrived by the time the callback fires.
-        zwlr_gamma_control_v1::event::FAILED => {
-          let callback_id = conn.alloc()?;
-          let mut w = Writer::<12>::new(DISPLAY_ID, wl_display::request::SYNC);
-          conn.send(w.u32(callback_id).finish()?, &[])?;
-          if let Some(out) = self.outputs.get_mut(i) {
-            out.failed_check_id = callback_id;
-          }
+        Event::Failed => {
+          out.failed_check = Some(cx.display().sync(cx)?);
         }
-        _ => {}
       }
       break;
     }

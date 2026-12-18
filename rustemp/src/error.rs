@@ -1,8 +1,8 @@
 use shared::error::write_wire_diagnostic;
 use shared::io::write_stderr;
 use wllib::error::WireError;
-use wllib::wire::MessageError;
 
+#[derive(Clone, Copy)]
 pub enum AppError {
   Wire(WireError),
   // The compositor sent zwlr_gamma_control_v1::failed for one of our outputs.
@@ -12,7 +12,7 @@ pub enum AppError {
 }
 
 impl AppError {
-  pub fn write_diagnostic(&self) {
+  pub fn write_diagnostic(self) {
     match self {
       AppError::MissingGlobal => {
         write_stderr("[rustemp] compositor does not support wlr-gamma-control\n");
@@ -28,10 +28,5 @@ impl AppError {
 impl From<WireError> for AppError {
   fn from(e: WireError) -> Self {
     Self::Wire(e)
-  }
-}
-impl From<MessageError> for AppError {
-  fn from(e: MessageError) -> Self {
-    Self::Wire(WireError::Parse(e))
   }
 }

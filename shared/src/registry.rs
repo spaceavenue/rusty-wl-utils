@@ -1,7 +1,8 @@
 //! Registry events that arrive after the initial crawl (hotplug and unplug).
 
 use wllib::error::WireError;
-use wllib::protocols::wl_registry::{self, REGISTRY_ID};
+use wllib::object::Id;
+use wllib::protocols::wl_registry::{Event, WlRegistry};
 use wllib::registry::GlobalHandler;
 use wllib::transport::Ctx;
 use wllib::wire::Message;
@@ -13,25 +14,26 @@ pub enum RegistryEvent {
   Removed(u32),
 }
 
-/// Handle `msg` if it is addressed to `wl_registry`, returns `None` otherwise.
+/// Handle `msg` if it is addressed to `registry`, returns `None` otherwise.
 pub fn handle_registry_event<H: GlobalHandler>(
   handler: &mut H,
+  registry: Option<Id<WlRegistry>>,
   cx: &mut Ctx<'_>,
   msg: &Message<'_>,
 ) -> Result<Option<RegistryEvent>, WireError> {
-  if msg.header.object_id != REGISTRY_ID {
+  if registry.map(Id::raw) != Some(msg.header.object_id) {
     return Ok(None);
   }
-  let mut r = msg.args();
-  match msg.header.opcode {
-    wl_registry::event::GLOBAL => {
-      let name = r.u32()?;
-      let interface = r.str()?;
-      let version = r.u32()?;
+  match Event::parse(msg, cx)? {
+    Some(Event::Global {
+      name,
+      interface,
+      version,
+    }) => {
       handler.on_global(cx, name, interface, version)?;
       Ok(Some(RegistryEvent::Added))
     }
-    wl_registry::event::GLOBAL_REMOVE => Ok(Some(RegistryEvent::Removed(r.u32()?))),
-    _ => Ok(None),
+    Some(Event::GlobalRemove { name }) => Ok(Some(RegistryEvent::Removed(name))),
+    None => Ok(None),
   }
 }

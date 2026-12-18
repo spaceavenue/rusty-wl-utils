@@ -1,75 +1,67 @@
 #![no_std]
 #![no_main]
 
-pub mod error;
-pub mod image;
-pub mod state;
-
+mod error;
+mod image;
+mod state;
 use core::ffi::{c_char, c_int};
 
 use rustix::fs::{Access, access};
-use shared::cli::{Arg, ArgParser, get_args_iter};
-use shared::exit::die;
-use shared::io::write_stderr;
+use shared::cli::get_args_iter;
+use shared::exit::{die, exit};
+use shared::io::{write_stderr, write_stdout};
+use wllib::transport::Connection;
 
 use crate::error::AppError;
 use crate::state::{Config, State};
 
+const USAGE: &str =
+  "Usage: rustbg [-f | --fill] [-n | --namespace <name>] (-c | --command <cmd> | <image path>)\n";
+
 fn write_usage() -> c_int {
-  write_stderr(
-    "Usage: rustbg [-f | --fill] [-n | --namespace <name>] (-c | --command <cmd> | <image path>)\n",
-  );
+  write_stderr(USAGE);
   1
 }
 
-fn run(config: Config) -> Result<(), AppError> {
-  shared::daemon_runner(State::init(config), |conn, state| state.setup_outputs(conn))
+fn run<const N: usize>(config: Config) -> Result<(), AppError> {
+  shared::daemon_runner(State::init(config), |conn: &mut Connection<N>, state| {
+    state.setup_outputs(conn)
+  })
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
+fn main(argc: isize, argv: *const *mut c_char) -> c_int {
   let mut config = Config::default();
 
-  if argc <= 0 || argv.is_null() {
+  let Some(mut args_iter) = (unsafe { get_args_iter(argc.cast_unsigned(), argv) }) else {
     return 1;
-  }
+  };
 
-  let args_iter = unsafe { get_args_iter(argc.cast_unsigned(), argv) };
-
-  let mut parser = ArgParser::new(args_iter);
-  while let Some(arg) = parser.next_arg() {
+  while let Some(arg) = args_iter.next() {
     match arg {
-      Arg::Short('f') | Arg::Long("fill") => config.fill = true,
-      Arg::Short('n') | Arg::Long("namespace") => {
-        let Some(namespace) = parser.next_val() else {
+      "-h" | "--help" => {
+        write_stdout(USAGE);
+        exit(0);
+      }
+      "-f" | "--fill" => config.fill = true,
+      "-n" | "--namespace" => {
+        let Some(name) = args_iter.next() else {
           write_stderr("[rustbg] no namespace provided.\n");
           return write_usage();
         };
-        config.namespace.clear();
-        config.namespace.push(namespace);
-        if config.namespace.len() != namespace.len() {
-          die("[rustbg] namespace too long (max 255 bytes).\n");
+        if name.len() > 255 {
+          die("[rustbg] namespace is too long (max 255 bytes).\n");
         }
+        config.namespace = name;
       }
-      Arg::Short('c') | Arg::Long("command") => {
-        let Some(command) = parser.next_val() else {
+      "-c" | "--command" => {
+        let Some(cmd) = args_iter.next() else {
           write_stderr("[rustbg] no command provided.\n");
           return write_usage();
         };
-        config.command.clear();
-        config.command.push(command);
-        if config.command.len() != command.len() {
-          die("[rustbg] command too long (max 511 bytes).\n");
-        }
+        config.command = cmd;
       }
-      Arg::Value(path) => {
-        config.image_path.clear();
-        config.image_path.push(path);
-        if config.image_path.len() != path.len() {
-          die("[rustbg] image path too long (max 255 bytes).\n")
-        }
-      }
-      Arg::Short(_) | Arg::Long(_) => return write_usage(),
+      path => config.image_path = path,
     }
   }
 
@@ -78,12 +70,12 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     return write_usage();
   }
 
-  if config.command.is_empty() && access(config.image_path.as_c_str(), Access::EXISTS).is_err() {
+  if config.command.is_empty() && access(config.image_path, Access::EXISTS).is_err() {
     write_stderr("[rustbg] cannot open image file.\n");
     return write_usage();
   }
 
-  if let Err(e) = run(config) {
+  if let Err(e) = run::<1024>(config) {
     e.write_diagnostic();
     return 1;
   }
