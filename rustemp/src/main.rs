@@ -5,9 +5,9 @@ mod error;
 mod gamma;
 mod state;
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 
-use shared::cli::get_args_iter;
+use shared::cli::args;
 use shared::env::Conn;
 use shared::io::{write_stderr, write_stdout};
 use state::{Config, State};
@@ -15,28 +15,33 @@ use state::{Config, State};
 use crate::error::AppError;
 
 const USAGE: &str = concat!(
-  "Usage: rustemp -t <kelvin>\n",
-  "              [--black <0..1>] [--white <0..1>]\n",
-  "              [-g|--gamma <exponent>]\n",
-  "              [--gain <r>:<g>:<b>] [--offset <r>:<g>:<b>]\n",
-  "              [-c|--contrast <-1..1>] [-b|--brightness <multiplier>]\n",
-  "              [-p|--posterize <levels>]\n",
-  "              [--solarize[=<0..1>]] [-i|--invert]\n",
-  "              [--no-red] [--no-green] [--no-blue]\n",
+  "Usage: rustemp -t <kelvin> [OPTIONS]\n",
+  "\n",
+  "OPTIONS:",
+  "\n",
+  "-k | --black <0..1>\n",
+  "-w | --white <0..1>\n",
+  "-g | --gamma <exponent>\n",
+  "-G | --gain <r>:<g>:<b>\n",
+  "-O | --offset <r>:<g>:<b>\n",
+  "-c | --contrast <-1..1>\n",
+  "-b | --brightness <multiplier>\n",
+  "-p | --posterize <levels>\n",
+  "-s | --solarize[=<0..1>]\n",
+  "-i | --invert\n",
+  "-x | --no-red\n",
+  "-y | --no-green\n",
+  "-z | --no-blue\n",
 );
 
 fn bad_value() -> ! {
-  shared::exit::die("rustemp: invalid or no value supplied\n")
+  shared::exit::die("[rustemp]: invalid or no value supplied\n")
 }
 
 fn run(config: Config) -> Result<(), AppError> {
   shared::daemon_runner(State::init(config), |conn: &mut Conn, state| {
     state.setup_outputs(conn)
   })
-}
-
-fn parse_f64(s: &str) -> Option<f64> {
-  s.parse::<f64>().ok()
 }
 
 // parses a "<r>:<g>:<b>" string, e.g. a --gain/--offset argument.
@@ -48,24 +53,24 @@ fn parse_triplet(s: &str) -> Option<(f64, f64, f64)> {
   Some((r, g, b))
 }
 
-fn parse_u32(s: &str) -> Option<u32> {
-  s.parse::<u32>().ok()
+fn parse_next<'a, T: core::str::FromStr>(it: &mut impl Iterator<Item = &'a str>) -> Option<T> {
+  it.next()?.parse().ok()
 }
 
 fn parse_args<'a>(mut args_iter: impl Iterator<Item = &'a str>, config: &mut Config) -> Option<()> {
   while let Some(arg) = args_iter.next() {
     match arg {
       "-t" | "--temp" => {
-        config.temp = parse_f64(args_iter.next()?)?;
+        config.temp = parse_next(&mut args_iter)?;
       }
       "-k" | "--black" => {
-        config.level_black = parse_f64(args_iter.next()?)?;
+        config.level_black = parse_next(&mut args_iter)?;
       }
       "-w" | "--white" => {
-        config.level_white = parse_f64(args_iter.next()?)?;
+        config.level_white = parse_next(&mut args_iter)?;
       }
       "-g" | "--gamma" => {
-        config.gamma = parse_f64(args_iter.next()?)?;
+        config.gamma = parse_next(&mut args_iter)?;
       }
       "-G" | "--gain" => {
         let (r, g, b) = parse_triplet(args_iter.next()?)?;
@@ -76,16 +81,16 @@ fn parse_args<'a>(mut args_iter: impl Iterator<Item = &'a str>, config: &mut Con
         (config.offset_r, config.offset_g, config.offset_b) = (r, g, b);
       }
       "-c" | "--contrast" => {
-        config.contrast = parse_f64(args_iter.next()?)?;
+        config.contrast = parse_next(&mut args_iter)?;
       }
       "-b" | "--brightness" => {
-        config.brightness = parse_f64(args_iter.next()?)?;
+        config.brightness = parse_next(&mut args_iter)?;
       }
       "-p" | "--posterize" => {
-        config.posterize_levels = parse_u32(args_iter.next()?)?;
+        config.posterize_levels = parse_next(&mut args_iter)?;
       }
       "-s" | "--solarize" => {
-        config.solarize_value = parse_f64(args_iter.next()?)?;
+        config.solarize_value = parse_next(&mut args_iter)?;
       }
       "-i" | "--invert" => config.invert = true,
       "-x" | "--no-red" => config.disable_r = true,
@@ -102,15 +107,16 @@ fn parse_args<'a>(mut args_iter: impl Iterator<Item = &'a str>, config: &mut Con
 }
 
 #[unsafe(no_mangle)]
-fn main(argc: isize, argv: *const *mut c_char) -> c_int {
-  let Some(args_iter) = (unsafe { get_args_iter(argc.cast_unsigned(), argv) }) else {
+fn main() -> c_int {
+  let mut args = args().peekable();
+  if args.peek().is_none() {
     write_stderr(USAGE);
     return 1;
-  };
+  }
 
   let mut config = Config::default();
 
-  if parse_args(args_iter, &mut config).is_none() {
+  if parse_args(args, &mut config).is_none() {
     bad_value()
   }
 

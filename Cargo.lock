@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "rust-randr"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "shared",
  "wllib",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "rustbg"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustix",
  "shared",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "rustemp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libm",
  "rustix",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "rustidle"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustix",
  "shared",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rustix",
  "wllib",

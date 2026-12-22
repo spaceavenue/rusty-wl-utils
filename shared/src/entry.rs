@@ -19,12 +19,15 @@ global_asm!(
   ", entry = sym rust_entry
 );
 
-extern "C" fn rust_entry(argc: isize, argv: *const *mut c_char) -> i32 {
-  let envp = unsafe { argv.add(argc.cast_unsigned() + 1).cast::<*const c_char>() };
-  set_envp(envp);
-  unsafe { main(argc, argv) }
+extern "C" fn rust_entry(argc: isize, argv: *const *const c_char) -> core::ffi::c_int {
+  if argc >= 0 && !argv.is_null() {
+    let argc = argc.cast_unsigned();
+    unsafe { crate::cli::init(argc, argv) };
+    unsafe { set_envp(argv.add(argc + 1)) };
+  }
+  unsafe { main() }
 }
 
 unsafe extern "C" {
-  fn main(argc: isize, argv: *const *mut c_char) -> i32;
+  fn main() -> core::ffi::c_int;
 }

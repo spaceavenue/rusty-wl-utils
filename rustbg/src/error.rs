@@ -1,5 +1,4 @@
-use shared::write_wire_diagnostic;
-use shared::io;
+use shared::{io, write_wire_diagnostic};
 use wllib::error::WireError;
 
 // Application-level errors.

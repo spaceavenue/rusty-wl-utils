@@ -5,4 +5,4 @@ edition.workspace = true
 
 [dependencies]
 wllib = { workspace = true }
-rustix = { workspace = true, features = ["fs", "stdio"] }
+rustix = { workspace = true, features = ["stdio"] }

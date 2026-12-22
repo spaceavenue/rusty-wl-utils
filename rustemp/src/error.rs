@@ -1,5 +1,5 @@
-use shared::write_wire_diagnostic;
 use shared::io::write_stderr;
+use shared::write_wire_diagnostic;
 use wllib::error::WireError;
 
 #[derive(Clone, Copy)]

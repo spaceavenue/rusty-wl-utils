@@ -139,3 +139,9 @@ impl<const N: usize> AsRef<[u8]> for String<N> {
     self.as_bytes()
   }
 }
+
+impl AsRef<core::ffi::CStr> for UnsizedString {
+  fn as_ref(&self) -> &core::ffi::CStr {
+    core::ffi::CStr::from_bytes_with_nul(&self.buf[..=self.len]).unwrap_or(c"")
+  }
+}

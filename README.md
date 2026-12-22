@@ -44,17 +44,38 @@ A `wlr-randr`-like utility. Just dumps output info.
 
 # Why And How
 Fun :3  
-But also I kinda just went down a rabbit hole of trying to make a wallpaper daemon that consumes as little memory as possible.  
+But also I kinda just went down a rabbit hole of trying to make a wallpaper daemon that consumes as little memory as possible. The concrete goal became to make the number in `btop` go the lowest it can be. Because it'd Look Nice.
 
-I started out by trying to call `malloc_trim(0)` to remove unused memory, to then linking with `musl` statically, to then trying to remove `core::fmt` and free myself from Rust's (excellent) formatting engine, just so I could make the binary itself as small as possible. 
-I then shifted to removing any and all formatting done by Rust at `panic!` by enabling `panic-immediate-abort` and, well, immediately aborting on panic. The binary is gutted of location details and debug formatting architecture too, via `-Z location-detail=none` and `-Z fmt-debug=none`.  
+## Lore
 
-The stdlib is built at compile-time and with `panic_abort` and the feature `optimize-for-size`. I then took on a major architectural shift by removing all external crates and relying only on corelib and libc, and communicating with the server only by reading from and writing to the wayland socket.
+I started out by trying to call `malloc_trim(0)` to evict heap allocated pages, to then linking with `musl` statically. I then removed `core::fmt` to free myself from Rust's (excellent) formatting engine, just so I could make the binary itself as small as possible.   
 
-After that, I worked on completely removing libc as well, using a combination of `rustix` for libc functions and filling in the gaps with inline assembly. Thus, the binaries don't link against a C runtime at all.
+I then shifted to removing panic formatting done by Rust  by enabling `panic=immediate-abort` and, well, immediately aborting on panic. The binary is gutted of location details and debug formatting architecture via `-Z location-detail=none` and `-Z fmt-debug=none`. Only the corelib is built at compile-time with `panic_abort` and `optimize-for-size`.  
 
-Eventually, `core::fmt` was allowed back in. Mostly vibes-based change. It only adds ~1.5-2.0KiB to the binaries.
+I then took on a major architectural shift. External crates were removed and the binary was converted to
+`#![no_std]`, relying only on corelib and libc and communicating with the server via the wayland socket by hand. The "no alloc, only stack" rule was put in soon after.
 
-This is a personal project so don't expect stability or the best code quality :P In fact, because it doesn't use stdlib, there's a lot of unsafe Rust/handwritten assembly.
+The "talk to wayland" end was soon split into [wllib](https://github.com/spaceavenue/wllib/), which allowed me use it for `rustemp` and `rustidle`. It stayed here for some time before being made its own crate. It's a lot more mature now, have a look :)  
 
-Consider using something stable and tested, with more features like [swaybg](https://github.com/swaywm/swaybg), or for a more minimal option, [wbg](https://codeberg.org/dnkl/wbg). For idle management, there's always [swayidle](https://github.com/swaywm/swayidle). For gamma management, there's [wlsunset](https://sr.ht/~kennylevinsen/wlsunset).
+I introduced `rustix` into `wllib`, and then here. This was done to completely remove `libc` and not link against a C runtime at all. The gaps were filled in with inline assembly.  
+
+Recently, `core::fmt` was allowed back in for convenience. It only adds ~1.5-2.0KiB to the binaries anyway.  
+
+
+## Success?
+
+Well. Here's `btop` showing the three daemons running on my system:
+
+![image](./assets/0B_screenshot.png)
+
+So I would say it was a success :3
+
+`btop` doesn't actually show an accurate measure at sizes these small of course. They actually take up some tens of kilobytes of space. The highest being `rustemp` at ~60KiB
+
+This is a personal project so don't expect stability or the best code quality :P Because it doesn't use stdlib or libc, and `rustix` doesn't cover every syscall, some are handwritten assembly. That said, I *have* been using all four without any issues for quite some time. 
+
+Popular and well-tested alternatives, some with more features:
+Wallpapers: [swaybg](https://github.com/swaywm/swaybg), or a more minimal option, [wbg](https://codeberg.org/dnkl/wbg).
+Idle management: [swayidle](https://github.com/swaywm/swayidle).
+Gamma management: [wlsunset](https://sr.ht/~kennylevinsen/wlsunset).
+Randr-like: [wlr-randr](https://sr.ht/~emersion/wlr-randr).

@@ -4,10 +4,10 @@
 mod error;
 mod image;
 mod state;
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 
 use rustix::fs::{Access, access};
-use shared::cli::get_args_iter;
+use shared::cli::args;
 use shared::env::Conn;
 use shared::exit::{die, exit};
 use shared::io::{write_stderr, write_stdout};
@@ -30,14 +30,11 @@ fn run(config: Config) -> Result<(), AppError> {
 }
 
 #[unsafe(no_mangle)]
-fn main(argc: isize, argv: *const *mut c_char) -> c_int {
+fn main() -> c_int {
   let mut config = Config::default();
 
-  let Some(mut args_iter) = (unsafe { get_args_iter(argc.cast_unsigned(), argv) }) else {
-    return 1;
-  };
-
-  while let Some(arg) = args_iter.next() {
+  let mut args = args();
+  while let Some(arg) = args.next() {
     match arg {
       "-h" | "--help" => {
         write_stdout(USAGE);
@@ -45,7 +42,7 @@ fn main(argc: isize, argv: *const *mut c_char) -> c_int {
       }
       "-f" | "--fill" => config.fill = true,
       "-n" | "--namespace" => {
-        let Some(name) = args_iter.next() else {
+        let Some(name) = args.next() else {
           write_stderr("[rustbg] no namespace provided.\n");
           return write_usage();
         };
@@ -55,7 +52,7 @@ fn main(argc: isize, argv: *const *mut c_char) -> c_int {
         config.namespace = name;
       }
       "-c" | "--command" => {
-        let Some(cmd) = args_iter.next() else {
+        let Some(cmd) = args.next() else {
           write_stderr("[rustbg] no command provided.\n");
           return write_usage();
         };

@@ -128,7 +128,7 @@ impl EventHandler for State {
       };
       match event {
         Event::Idled => {
-          if let Some(argv) = notif.entry.idle_argv
+          if let Some(argv) = notif.entry.idle_cmd
             && let Err(e) = self.config.spawn(argv)
           {
             e.write_diagnostic();
@@ -136,7 +136,7 @@ impl EventHandler for State {
           return Ok(());
         }
         Event::Resumed => {
-          if let Some(argv) = notif.entry.resume_argv
+          if let Some(argv) = notif.entry.resume_cmd
             && let Err(e) = self.config.spawn(argv)
           {
             e.write_diagnostic();

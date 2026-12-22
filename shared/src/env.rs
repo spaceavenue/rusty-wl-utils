@@ -12,7 +12,7 @@ use crate::fmt_lite::{String, UnsizedString};
 static ENVP: AtomicPtr<*const c_char> = AtomicPtr::new(ptr::null_mut());
 
 /// Sets the `envp` pointer.
-pub fn set_envp(envp: *const *const c_char) {
+pub(crate) unsafe fn set_envp(envp: *const *const c_char) {
   ENVP.store(envp.cast_mut(), Ordering::Release);
 }
 

@@ -7,6 +7,8 @@ use core::ptr;
 
 use rustix::io::Errno;
 
+use crate::env::get_envp;
+
 const SYS_FORK: usize = 57;
 const SYS_EXECVE: usize = 59;
 const SYS_EXIT_GROUP: usize = 231;
@@ -57,7 +59,7 @@ pub fn fork() -> Result<Fork, Errno> {
 /// `path` must point to a null-terminated C string.
 /// `argv` and `envp` must point to null-terminated arrays of null-terminated string pointers.
 #[must_use]
-pub unsafe fn execve(
+unsafe fn execve(
   path: *const c_char,
   argv: *const *const c_char,
   envp: *const *const c_char,
@@ -81,6 +83,16 @@ pub unsafe fn execve(
     Ok(_) => unsafe { unreachable_unchecked() },
     Err(e) => e,
   }
+}
+
+/// Run a command via `sh -c`.
+pub fn exec_sh(cmd: impl AsRef<core::ffi::CStr>) -> Errno {
+  let cmd = cmd.as_ref();
+  let empty = [ptr::null()];
+  let envp = get_envp();
+  let envp = if envp.is_null() { empty.as_ptr() } else { envp };
+  let argv = [c"sh".as_ptr(), c"-c".as_ptr(), cmd.as_ptr(), ptr::null()];
+  unsafe { execve(c"/bin/sh".as_ptr(), argv.as_ptr(), envp) }
 }
 
 pub mod exit {
@@ -194,13 +206,15 @@ pub mod signal {
     check_ret(ret).map(|_| ())
   }
 
-  /// Wrapper for sigaction call with `SA_RESTART` set.
-  ///
-  /// # Safety
-  ///
-  /// look just dont do anything dumb. the worst that can happen is your program crashes
-  pub unsafe fn signal(sig: i32, handler: usize) -> Result<(), Errno> {
-    let act = KernelSigaction::new(handler, SA_RESTART);
+  /// Set handler to `SIG_DFL` for `sig`.
+  pub fn sigdfl(sig: i32) -> Result<(), Errno> {
+    let act = KernelSigaction::new(SIG_DFL, SA_RESTART);
+    unsafe { sigaction(sig, &raw const act, ptr::null_mut()) }
+  }
+
+  /// Set handler to `SIG_IGN` for `sig`.
+  pub fn sigign(sig: i32) -> Result<(), Errno> {
+    let act = KernelSigaction::new(SIG_IGN, SA_RESTART);
     unsafe { sigaction(sig, &raw const act, ptr::null_mut()) }
   }
 }

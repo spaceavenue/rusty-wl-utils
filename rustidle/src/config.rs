@@ -17,14 +17,13 @@
 //
 // command tokens are stored as *offsets* into the raw file buffer, not raw pointers.
 
-use core::ptr;
+use core::ffi::CStr;
 
 use rustix::fs::{Mode, OFlags, open};
 use rustix::io::read;
-use shared::env::get_envp;
-use shared::exit;
-use shared::signal::{SIG_DFL, SIGCHLD, signal};
-use shared::syscall::{Fork, execve, fork};
+use shared::signal::{SIGCHLD, sigdfl};
+use shared::syscall::{Fork, exec_sh, fork};
+use shared::{exit, write_wire_diagnostic};
 use wllib::error::SysResultExt;
 
 use crate::error::AppError;
@@ -35,8 +34,8 @@ pub const CONFIG_BUF_SIZE: usize = 4096;
 #[derive(Clone, Copy, Default)]
 pub struct Entry {
   pub timeout_ms: u32,
-  pub idle_argv: Option<usize>,
-  pub resume_argv: Option<usize>,
+  pub idle_cmd: Option<usize>,
+  pub resume_cmd: Option<usize>,
 }
 
 impl Entry {
@@ -76,15 +75,12 @@ impl Config {
     match fork_res {
       Fork::Child => {
         // an ignored SIGCHLD survives exec and would break commands that wait on children
-        let _ = unsafe { signal(SIGCHLD, SIG_DFL) };
-        // `argv[0]` is the program's own name, execve doesn't skip it
-        let argv = [
-          c"sh".as_ptr(),
-          c"-c".as_ptr(),
-          unsafe { self.raw.as_ptr().add(offset) }.cast(),
-          ptr::null(),
-        ];
-        let _ = unsafe { execve(c"/bin/sh".as_ptr(), argv.as_ptr(), get_envp()) };
+        sigdfl(SIGCHLD).syserr("sigaction").map_err(|e| {
+          write_wire_diagnostic("[rustidle]", e);
+          exit::exit(1);
+        });
+
+        let _ = exec_sh(CStr::from_bytes_until_nul(&self.raw[offset..]).unwrap_or(c""));
         // only reached if execve fails
         exit::exit(1);
       }
@@ -94,70 +90,23 @@ impl Config {
   }
 
   fn parse(&mut self, len: usize) -> Result<(), AppError> {
-    let mut i = 0;
-    while i < len {
-      while i < len && is_space(self.raw[i]) {
-        i += 1;
+    let mut pos = 0;
+    while pos < len {
+      let line_start = pos;
+      let rel_end = self.raw[line_start..len]
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(len - line_start);
+      let line_end = line_start + rel_end;
+      pos = (line_end + 1).min(len);
+      // null terminate
+      if line_end < len {
+        self.raw[line_end] = 0
       }
-      if i >= len {
-        break;
-      }
-      if self.raw[i] == b'#' {
-        i = skip_line(&self.raw, i, len);
-        continue;
-      }
-
-      // tokenize line in place. whitespace becomes NUL and we record the final token's start
-      // offset. slot 0 is the keyword, slot 1 is the timeout, slot 3 is command argv, passed
-      // to `sh -c`.
-      let mut tok_offsets = [0usize; 3];
-      let mut tok_count = 0;
-      while i < len && self.raw[i] != b'\n' {
-        while i < len && self.raw[i] != b'\n' && is_space(self.raw[i]) {
-          // terminate keyword and timeout
-          if tok_count < 3 {
-            self.raw[i] = 0;
-          }
-          i += 1;
-        }
-        if i < len && self.raw[i] != b'\n' && tok_count < 3 {
-          tok_offsets[tok_count] = i;
-          tok_count += 1;
-        }
-
-        if tok_count == 3 {
-          while i < len && self.raw[i] != b'\n' {
-            i += 1;
-          }
-        } else {
-          while i < len && self.raw[i] != b'\n' && !is_space(self.raw[i]) {
-            i += 1;
-          }
-        }
-      }
-      if i < len && self.raw[i] == b'\n' {
-        // terminate the line's last token too
-        self.raw[i] = 0;
-        i += 1;
-      }
-      // not enough tokens for "<keyword> <ms>"
-      if tok_count < 3 {
-        continue;
-      }
-
-      let keyword = match str_at(&self.raw, tok_offsets[0]) {
-        b"timeout" => Some(true),
-        b"resume" => Some(false),
-        _ => None,
-      };
-      let Some(is_timeout) = keyword else {
+      let Some((is_timeout, timeout_s, rel_cmd)) = parse_line(&self.raw[line_start..line_end])
+      else {
         continue;
       };
-      let Some(timeout_s) = parse_decimal(str_at(&self.raw, tok_offsets[1])) else {
-        continue;
-      };
-      // a *successfully parsed* value of 0 is syntactically fine but not a usable timeout, so it's
-      // worth complaining about.
       if timeout_s == 0 {
         AppError::InvalidTimeout.write_diagnostic();
         continue;
@@ -166,15 +115,14 @@ impl Config {
         AppError::TimeoutTooLarge.write_diagnostic();
         continue;
       };
-      let cmd_offset = tok_offsets[2];
-
       let Some(entry) = self.create(timeout_ms, is_timeout) else {
         return Err(AppError::TooManyEntries);
       };
+      let cmd_offset = line_start + rel_cmd;
       if is_timeout {
-        entry.idle_argv = Some(cmd_offset);
+        entry.idle_cmd = Some(cmd_offset);
       } else {
-        entry.resume_argv = Some(cmd_offset);
+        entry.resume_cmd = Some(cmd_offset);
       }
     }
     Ok(())
@@ -197,40 +145,29 @@ impl Config {
   }
 }
 
-fn is_space(b: u8) -> bool {
-  b == b' ' || b == b'\t' || b == b'\r'
+fn next_token(line: &[u8], start: usize) -> Option<(&[u8], usize)> {
+  let tok_start = start
+    + line[start..]
+      .iter()
+      .position(|b| !b.is_ascii_whitespace())?;
+  let tok_len = line[tok_start..]
+    .iter()
+    .position(u8::is_ascii_whitespace)
+    .unwrap_or(line.len() - tok_start);
+  Some((&line[tok_start..tok_start + tok_len], tok_start + tok_len))
 }
 
-fn skip_line(buf: &[u8], mut i: usize, len: usize) -> usize {
-  while i < len && buf[i] != b'\n' {
-    i += 1;
-  }
-  if i < len {
-    i += 1;
-  }
-  i
-}
-
-fn str_at(buf: &[u8], offset: usize) -> &[u8] {
-  let mut end = offset;
-  while end < buf.len() && buf[end] != 0 {
-    end += 1;
-  }
-  &buf[offset..end]
-}
-
-fn parse_decimal(bytes: &[u8]) -> Option<u32> {
-  if bytes.is_empty() {
-    return None;
-  }
-  let mut val: u32 = 0;
-  for &b in bytes {
-    if !b.is_ascii_digit() {
-      return None;
-    }
-    val = val.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-  }
-  Some(val)
+fn parse_line(line: &[u8]) -> Option<(bool, u32, usize)> {
+  let (kw, next) = next_token(line, 0)?;
+  let is_timeout = match kw {
+    b"timeout" => true,
+    b"resume" => false,
+    _ => return None,
+  };
+  let (secs, next) = next_token(line, next)?;
+  let timeout_s = core::str::from_utf8(secs).ok()?.parse::<u32>().ok()?;
+  let cmd_start = next + line[next..].iter().position(|b| !b.is_ascii_whitespace())?;
+  Some((is_timeout, timeout_s, cmd_start))
 }
 
 fn read_file(path: &str, buf: &mut [u8]) -> Result<usize, AppError> {

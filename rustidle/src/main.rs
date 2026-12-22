@@ -4,7 +4,7 @@
 mod config;
 mod error;
 mod state;
-use core::ffi::{CStr, c_char, c_int};
+use core::ffi::c_int;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -13,9 +13,10 @@ use rustix::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{Access, access};
 use rustix::io::{Errno, read, write};
 use rustix::pipe::{PipeFlags, pipe_with};
+use shared::cli::args;
 use shared::exit::die;
-use shared::io::{write_stderr, write_stdout};
-use shared::signal::{KernelSigaction, SIG_IGN, SIGCHLD, SIGUSR1, sigaction, signal};
+use shared::io::write_stderr;
+use shared::signal::{KernelSigaction, SIGCHLD, SIGUSR1, sigaction, sigign};
 use wllib::dispatch::dispatch_pending;
 use wllib::error::{SysError, SysResultExt};
 use wllib::protocols::wl_display::Requests as _;
@@ -56,16 +57,14 @@ fn drain_wakeups(wake_rx: &OwnedFd) -> usize {
 
 fn run(config_path: &str) -> Result<(), AppError> {
   // tells kernel to reap child processes automatically, avoiding waitpid
-  let _ = unsafe { signal(SIGCHLD, SIG_IGN).syserr("sigaction") };
+  let _ = sigign(SIGCHLD);
 
   // self-pipe
   let (wake_rx, wake_tx) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).syserr("pipe2")?;
   WAKE_FD.store(wake_tx.as_raw_fd(), Ordering::Relaxed);
-  unsafe {
-    let act = KernelSigaction::new(handle_sigusr1 as *const () as usize, 0);
-    if sigaction(SIGUSR1, &raw const act, ptr::null_mut()).is_err() {
-      die("[rustidle] failed to set action handler");
-    }
+  let act = KernelSigaction::new(handle_sigusr1 as *const () as usize, 0);
+  if unsafe { sigaction(SIGUSR1, &raw const act, ptr::null_mut()) }.is_err() {
+    die("[rustidle] failed to set action handler\n");
   }
 
   let mut conn = shared::connect_wayland()?;
@@ -118,25 +117,14 @@ fn run(config_path: &str) -> Result<(), AppError> {
 }
 
 #[unsafe(no_mangle)]
-fn main(argc: isize, argv: *const *mut c_char) -> c_int {
-  if argc != 2 || argv.is_null() {
-    return write_usage();
-  }
-  let arg = unsafe { argv.add(1) };
-  if arg.is_null() {
-    return write_usage();
-  }
-  let Ok(config_path) = (unsafe { CStr::from_ptr(*arg).to_str() }) else {
+fn main() -> c_int {
+  let mut args = args();
+  let (Some(config_path), None) = (args.next(), args.next()) else {
     return write_usage();
   };
 
-  if matches!(config_path, "-h" | "--help") {
-    write_stdout(USAGE);
-    return 0;
-  }
-
   if access(config_path, Access::EXISTS).is_err() {
-    write_stderr("[rustidle] failed to open config file.\n");
+    write_stderr("[rustidle]: failed to open config file.\n");
     return 1;
   }
 

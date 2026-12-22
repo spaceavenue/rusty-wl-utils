@@ -1,11 +1,8 @@
-use core::ffi::c_void;
-use core::{ptr, slice};
-
 use libm::{exp, log, pow, round};
-use rustix::fd::OwnedFd;
+use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
-use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
-use wllib::error::SysResultExt;
+use shared::io::write_fd;
+use wllib::error::{SysResultExt, WireError};
 
 use crate::error::AppError;
 use crate::state::Config;
@@ -20,24 +17,6 @@ fn create_memfd(size: usize) -> Result<OwnedFd, AppError> {
   // gamma tables contain three ramps (R, G, B), each with `size` elements of 16-bit/2-byte values
   ftruncate(&fd, (size * 3 * 2) as u64).syserr("ftruncate")?;
   Ok(fd)
-}
-
-fn mmap_slice<'a>(fd: &OwnedFd, size: usize) -> Result<(*mut c_void, &'a mut [u16]), AppError> {
-  let mmap_ptr = unsafe {
-    mmap(
-      ptr::null_mut(),
-      size * 3 * 2,
-      ProtFlags::READ | ProtFlags::WRITE,
-      MapFlags::SHARED,
-      fd,
-      0,
-    )
-  }
-  .syserr("mmap")?;
-
-  let slice = unsafe { slice::from_raw_parts_mut(mmap_ptr.cast::<u16>(), size * 3) };
-
-  Ok((mmap_ptr, slice))
 }
 
 // convert temperature in kelvin to rgb data
@@ -131,37 +110,45 @@ fn compute_channel_value(t: f64, gain: f64, offset: f64, config: &Config) -> f64
   if config.invert { 1.0 - v } else { v }
 }
 
+fn write_channel(
+  fd: &OwnedFd,
+  size: usize,
+  gain: f64,
+  offset: f64,
+  disabled: bool,
+  config: &Config,
+) -> Result<(), WireError> {
+  const CHUNK_ENTRIES: usize = 256;
+  let mut buf = [0u8; CHUNK_ENTRIES * 2];
+  let mut i = 0;
+  while i < size {
+    let count = (size - i).min(CHUNK_ENTRIES);
+    for j in 0..count {
+      let val = if disabled {
+        0
+      } else {
+        let t = (i + j) as f64 / size.saturating_sub(1).max(1) as f64;
+        (compute_channel_value(t, gain, offset, config) * 65535.0) as u16
+      };
+      buf[j * 2..j * 2 + 2].copy_from_slice(&val.to_ne_bytes());
+    }
+    write_fd(fd, &buf[..count * 2]).map_err(WireError::from)?;
+    i += count;
+  }
+  Ok(())
+}
+
 pub fn get_gamma_table_fd(size: usize, config: &Config) -> Result<OwnedFd, AppError> {
   let (r_factor, g_factor, b_factor) = kelvin_to_rgb(config.temp);
+
+  let (gain_r, gain_g, gain_b) = (config.gain_r, config.gain_g, config.gain_b);
+  let (offset_r, offset_g, offset_b) = (config.offset_r, config.offset_g, config.offset_b);
+  let (disable_r, disable_g, disable_b) = (config.disable_r, config.disable_g, config.disable_b);
+
   let fd = create_memfd(size)?;
-  let (mmap_ptr, slice) = mmap_slice(&fd, size)?;
-
-  // generate gamma curves scaled by the RGB color temperature factors
-  for i in 0..size {
-    let t = i as f64 / (size.saturating_sub(1).max(1)) as f64;
-    // red
-    let r = if config.disable_r {
-      0.0
-    } else {
-      compute_channel_value(t, r_factor * config.gain_r, config.offset_r, config)
-    };
-    slice[i] = (r * 65535.0) as u16;
-    // greerg
-    let g = if config.disable_g {
-      0.0
-    } else {
-      compute_channel_value(t, g_factor * config.gain_g, config.offset_g, config)
-    };
-    slice[size + i] = (g * 65535.0) as u16;
-    // blue
-    let b = if config.disable_b {
-      0.0
-    } else {
-      compute_channel_value(t, b_factor * config.gain_b, config.offset_b, config)
-    };
-    slice[2 * size + i] = (b * 65535.0) as u16;
-  }
-
-  unsafe { munmap(mmap_ptr, size * 3 * 2) }.syserr("munmap")?;
+  write_channel(&fd, size, r_factor * gain_r, offset_r, disable_r, config)?;
+  write_channel(&fd, size, g_factor * gain_g, offset_g, disable_g, config)?;
+  write_channel(&fd, size, b_factor * gain_b, offset_b, disable_b, config)?;
+  rustix::fs::seek(fd.as_fd(), rustix::fs::SeekFrom::Start(0)).syserr("lseek")?;
   Ok(fd)
 }
