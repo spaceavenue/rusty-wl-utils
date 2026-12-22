@@ -21,14 +21,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libm"
@@ -44,9 +44,9 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "proc-macro2"
@@ -68,16 +68,16 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.21.2"
+version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "rust-randr"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "shared",
  "wllib",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "rustbg"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "shared",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "rustemp"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "libm",
  "rustix",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "rustidle"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "shared",
@@ -113,20 +113,20 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "shared"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "rustix",
  "wllib",
@@ -145,19 +145,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
 name = "wllib"
-version = "0.2.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9599da1b7ba05385e4023b8139db2eb560f1745a2797f32bf69163deac2f03f0"
+checksum = "99a992e4559d8dd17af5e5af156b1a820881587b63db7ef37fa749db0d16d59e"
 dependencies = [
  "bitflags",
  "rustix",
@@ -166,9 +181,9 @@ dependencies = [
 
 [[package]]
 name = "wllib-gen"
-version = "0.2.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "116cb237b3a3302ec38e2a7f990121377adafcf10c0fd0e6b74e9e5f5ddfea24"
+checksum = "140607e079d7350a1710a94a6acc4976d9611ef12ffb09746b2ed29715f44b4d"
 dependencies = [
  "anyhow",
  "proc-macro2",

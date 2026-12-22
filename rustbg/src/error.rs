@@ -1,8 +1,9 @@
-use shared::error::write_wire_diagnostic;
+use shared::write_wire_diagnostic;
 use shared::io;
 use wllib::error::WireError;
 
 // Application-level errors.
+#[derive(Clone, Copy)]
 pub enum AppError {
   // A failure from the wayland transport/protocol layer.
   Wire(WireError),

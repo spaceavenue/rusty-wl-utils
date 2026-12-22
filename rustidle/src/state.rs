@@ -1,3 +1,4 @@
+use shared::env::Conn;
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
 use wllib::object::{Id, Interface};
@@ -6,7 +7,7 @@ use wllib::protocols::ext_idle_notifier_v1::{ExtIdleNotifierV1, Requests as _};
 use wllib::protocols::wl_registry::WlRegistry;
 use wllib::protocols::wl_seat::WlSeat;
 use wllib::registry::{GlobalHandler, bind_typed};
-use wllib::transport::{Connection, Ctx};
+use wllib::transport::Ctx;
 use wllib::wire::Message;
 
 use crate::config::{Config, Entry, MAX_ENTRIES};
@@ -60,10 +61,7 @@ impl State {
   }
 
   /// Request idle notification objects for configured entries.
-  pub fn create_notifications<const N: usize>(
-    &mut self,
-    conn: &mut Connection<N>,
-  ) -> Result<(), AppError> {
+  pub fn create_notifications(&mut self, conn: &mut Conn) -> Result<(), AppError> {
     let (_, mut cx) = conn.split();
     let Some(notifier) = self.global.idle_notifier else {
       return Ok(());
@@ -78,10 +76,7 @@ impl State {
   }
 
   /// Destroy active idle notification objects.
-  pub fn destroy_notifications<const N: usize>(
-    &mut self,
-    conn: &mut Connection<N>,
-  ) -> Result<(), AppError> {
+  pub fn destroy_notifications(&mut self, conn: &mut Conn) -> Result<(), AppError> {
     let (_, mut cx) = conn.split();
     for notif in self.notifications.iter_mut().flatten() {
       if let Some(notif_id) = notif.id.take() {

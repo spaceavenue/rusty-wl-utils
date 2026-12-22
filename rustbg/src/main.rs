@@ -8,9 +8,9 @@ use core::ffi::{c_char, c_int};
 
 use rustix::fs::{Access, access};
 use shared::cli::get_args_iter;
+use shared::env::Conn;
 use shared::exit::{die, exit};
 use shared::io::{write_stderr, write_stdout};
-use wllib::transport::Connection;
 
 use crate::error::AppError;
 use crate::state::{Config, State};
@@ -23,8 +23,8 @@ fn write_usage() -> c_int {
   1
 }
 
-fn run<const N: usize>(config: Config) -> Result<(), AppError> {
-  shared::daemon_runner(State::init(config), |conn: &mut Connection<N>, state| {
+fn run(config: Config) -> Result<(), AppError> {
+  shared::daemon_runner(State::init(config), |conn: &mut Conn, state| {
     state.setup_outputs(conn)
   })
 }
@@ -75,7 +75,7 @@ fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     return write_usage();
   }
 
-  if let Err(e) = run::<1024>(config) {
+  if let Err(e) = run(config) {
     e.write_diagnostic();
     return 1;
   }

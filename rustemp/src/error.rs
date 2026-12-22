@@ -1,4 +1,4 @@
-use shared::error::write_wire_diagnostic;
+use shared::write_wire_diagnostic;
 use shared::io::write_stderr;
 use wllib::error::WireError;
 

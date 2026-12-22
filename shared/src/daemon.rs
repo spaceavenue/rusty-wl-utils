@@ -4,9 +4,9 @@ use wllib::object::Id;
 use wllib::protocols::wl_display::Requests as _;
 use wllib::protocols::wl_registry::WlRegistry;
 use wllib::registry::{GlobalHandler, crawl};
-use wllib::transport::Connection;
 
 use crate::connect_wayland;
+use crate::env::Conn;
 
 /// State driven by [`daemon_runner`].
 pub trait Daemon<E>: GlobalHandler + EventHandler {
@@ -22,13 +22,13 @@ pub trait Daemon<E>: GlobalHandler + EventHandler {
 
 /// Run a [`Daemon`].
 // is your daemon running? better go catch it
-pub fn daemon_runner<const N: usize, S, F, E>(mut state: S, setup: F) -> Result<(), E>
+pub fn daemon_runner<S, F, E>(mut state: S, setup: F) -> Result<(), E>
 where
   S: Daemon<E>,
-  F: FnOnce(&mut Connection<N>, &mut S) -> Result<(), E>,
+  F: FnOnce(&mut Conn, &mut S) -> Result<(), E>,
   E: From<WireError>,
 {
-  let mut conn = connect_wayland::<N>()?;
+  let mut conn = connect_wayland()?;
   let registry = {
     let mut cx = conn.split().1;
     cx.display().get_registry(&mut cx)?

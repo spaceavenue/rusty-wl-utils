@@ -53,6 +53,8 @@ The stdlib is built at compile-time and with `panic_abort` and the feature `opti
 
 After that, I worked on completely removing libc as well, using a combination of `rustix` for libc functions and filling in the gaps with inline assembly. Thus, the binaries don't link against a C runtime at all.
 
+Eventually, `core::fmt` was allowed back in. Mostly vibes-based change. It only adds ~1.5-2.0KiB to the binaries.
+
 This is a personal project so don't expect stability or the best code quality :P In fact, because it doesn't use stdlib, there's a lot of unsafe Rust/handwritten assembly.
 
 Consider using something stable and tested, with more features like [swaybg](https://github.com/swaywm/swaybg), or for a more minimal option, [wbg](https://codeberg.org/dnkl/wbg). For idle management, there's always [swayidle](https://github.com/swaywm/swayidle). For gamma management, there's [wlsunset](https://sr.ht/~kennylevinsen/wlsunset).

@@ -3,12 +3,13 @@ use core::ptr;
 
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{MemfdFlags, Mode, OFlags, ftruncate, memfd_create, open};
+use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, SpliceFlags, pipe_with, splice};
 use rustix::process::{Pid, WaitOptions, waitpid};
 use rustix::stdio;
 use shared::env::get_envp;
 use shared::exit;
-use shared::fmt_lite::StringOnStack;
+use shared::fmt_lite::String;
 use shared::signal::{SIG_DFL, SIGPIPE, signal};
 use shared::syscall::{Fork, execve, fork};
 use wllib::error::SysResultExt;
@@ -82,12 +83,12 @@ fn exec_and_read<const N: usize>(
   let fork_res = fork().syserr("fork")?;
   match fork_res {
     Fork::Child => {
-      let _ = stdio::dup2_stdout(&write_fd);
       drop(read_fd);
+      stdio::dup2_stdout(&write_fd).syserr("dup2")?;
       drop(write_fd);
 
       // restore default SIGPIPE handler before exec
-      let _ = unsafe { signal(SIGPIPE, SIG_DFL).syserr("sigaction") };
+      unsafe { signal(SIGPIPE, SIG_DFL) }.syserr("sigaction")?;
 
       // redirect stderr to /dev/null
       if let Ok(devnull) = open(c"/dev/null", OFlags::WRONLY, Mode::empty()) {
@@ -104,8 +105,10 @@ fn exec_and_read<const N: usize>(
       drop(write_fd);
 
       let mut offset = 0usize;
-      let mut splice_err = None;
-      while offset < size {
+      let splice_res = loop {
+        if offset == size {
+          break Ok(());
+        }
         match splice(
           &read_fd,
           None,
@@ -113,29 +116,28 @@ fn exec_and_read<const N: usize>(
           None,
           size - offset,
           SpliceFlags::empty(),
-        )
-        .syserr("splice")
-        {
-          Ok(0) => break,
+        ) {
+          Ok(0) => break Ok(()),
           Ok(moved) => offset += moved,
-          Err(e) => {
-            splice_err = Some(e);
-            break;
-          }
+          Err(Errno::INTR) => continue,
+          Err(e) => break Err(e),
         }
-      }
+      };
 
       drop(read_fd);
-
-      let pid = Pid::from_raw(pid.cast_signed());
-      let wait_res = waitpid(pid, WaitOptions::empty()).syserr("waitpid");
-
-      if let Some(e) = splice_err {
-        return Err(e.into());
+      let status = {
+        loop {
+          match (|| waitpid(Pid::from_raw(pid.cast_signed()), WaitOptions::empty()))() {
+            Err(Errno::INTR) => continue,
+            result => break result,
+          };
+        }
       }
-      wait_res?;
+      .syserr("waitpid")?
+      .and_then(|(_, status)| status.exit_status());
+      splice_res.syserr("splice")?;
 
-      if offset != size {
+      if offset != size || status != Some(0) {
         return Err(AppError::ImageDecodeError);
       }
     }
@@ -147,20 +149,20 @@ fn exec_and_read<const N: usize>(
 // template. unknown `{...}` sequences are passed through so shell syntax like `${var}` or
 // `{a,b}` works.
 //
-// `StringOnStack` truncates silently, so a command that doesn't fit is an error. running a cut-off
-// command is worse than not running one.
+// `fmt_lite::String` truncates silently. return an error if it doesnt fit, since running a cut-off
+// command is worse.
 fn expand_command(
   template: &str,
   w: u32,
   h: u32,
   fill: bool,
   path: &str,
-) -> Result<StringOnStack<COMMAND_CAP>, AppError> {
-  let mut out = StringOnStack::<COMMAND_CAP>::new();
+) -> Result<String<COMMAND_CAP>, AppError> {
+  let mut out = String::<COMMAND_CAP>::new();
   let mut rest = template;
   while let Some(open) = rest.find('{') {
     let (before, tail) = rest.split_at_checked(open).unwrap_or((rest, ""));
-    out.push(before);
+    out.push_str(before);
     let Some(close) = tail.find('}') else {
       // no closing brace, the rest is copied as it is
       rest = tail;
@@ -168,26 +170,27 @@ fn expand_command(
     };
     let (token, after) = tail.split_at_checked(close + 1).unwrap_or((tail, ""));
     match token {
-      "{w}" => out.push(w),
-      "{h}" => out.push(h),
-      "{mode}" => out.push(if fill { "fill" } else { "fit" }),
+      "{w}" => out.push_u32(w),
+      "{h}" => out.push_u32(h),
+      "{mode}" => out.push_str(if fill { "fill" } else { "fit" }),
       "{path}" => {
         // single-quote for the shell so paths with spaces/quotes work
-        out.push("'");
+        out.push_str("'");
         let mut parts = path.split('\'');
         if let Some(first) = parts.next() {
-          out.push(first);
+          out.push_str(first);
         }
         for part in parts {
-          out.push("'\\''").push(part);
+          out.push_str("'\\''");
+          out.push_str(part);
         }
-        out.push("'")
+        out.push_str("'")
       }
-      other => out.push(other),
+      other => out.push_str(other),
     };
     rest = after;
   }
-  out.push(rest);
+  out.push_str(rest);
   // full buffer means something was cut off. one byte subtracted for null
   if out.len() >= COMMAND_CAP - 1 {
     return Err(AppError::CommandTooLong);

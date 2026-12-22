@@ -7,7 +7,7 @@ use core::{ptr, str};
 use wllib::error::WireError;
 use wllib::transport::{Connection, Io};
 
-use crate::fmt_lite::StringOnStack;
+use crate::fmt_lite::{String, UnsizedString};
 
 static ENVP: AtomicPtr<*const c_char> = AtomicPtr::new(ptr::null_mut());
 
@@ -31,7 +31,7 @@ pub enum EnvLookup {
 }
 
 /// Fetch an environment variable into a `StringOnStack`.
-pub fn get_env<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLookup {
+pub fn get_env(key: &str, out: &mut UnsizedString) -> EnvLookup {
   let envp = ENVP.load(Ordering::Acquire);
   if !envp.is_null() {
     scan_envp(envp, key, out)
@@ -41,9 +41,9 @@ pub fn get_env<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLook
 }
 
 // copies a value into `out`, refusing to truncate it
-fn store<const N: usize>(val: &str, out: &mut StringOnStack<N>) -> EnvLookup {
+fn store(val: &str, out: &mut UnsizedString) -> EnvLookup {
   out.clear();
-  out.push(val);
+  out.push_str(val);
   if out.len() == val.len() {
     EnvLookup::Found
   } else {
@@ -52,11 +52,7 @@ fn store<const N: usize>(val: &str, out: &mut StringOnStack<N>) -> EnvLookup {
   }
 }
 
-fn scan_envp<const N: usize>(
-  mut cur: *const *const c_char,
-  key: &str,
-  out: &mut StringOnStack<N>,
-) -> EnvLookup {
+fn scan_envp(mut cur: *const *const c_char, key: &str, out: &mut UnsizedString) -> EnvLookup {
   let key_bytes = key.as_bytes();
   while !cur.is_null() && !unsafe { *cur }.is_null() {
     let cstr = unsafe { CStr::from_ptr(*cur) };
@@ -74,8 +70,8 @@ fn scan_envp<const N: usize>(
 
 /// Resolves the Wayland socket path by checking `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
 /// Returns `false` if a needed variable is missing or the path would not fit.
-fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
-  let mut display = StringOnStack::<128>::new();
+fn resolve_wayland_socket(path: &mut UnsizedString) -> bool {
+  let mut display = String::<128>::new();
   let display_str = match get_env("WAYLAND_DISPLAY", &mut display) {
     EnvLookup::Found => display.as_str(),
     EnvLookup::Missing => "wayland-0",
@@ -84,13 +80,13 @@ fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
 
   path.clear();
   if !display_str.starts_with('/') {
-    let mut runtime = StringOnStack::<128>::new();
+    let mut runtime = String::<128>::new();
     if get_env("XDG_RUNTIME_DIR", &mut runtime) != EnvLookup::Found {
       return false;
     }
-    path.push(runtime.as_str());
+    path.push_str(runtime.as_str());
     if !path.ends_with('/') {
-      path.push("/");
+      path.push_str("/");
     }
     // truncation here would leave off the separator
     if path.len() < runtime.len() || !path.ends_with('/') {
@@ -98,17 +94,20 @@ fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
     }
   }
   let dir_len = path.len();
-  path.push(display_str);
+  path.push_str(display_str);
   path.len() == dir_len + display_str.len()
 }
 
+/// Alias for [`wllib::transport::Connection<[u8; 512]>`]
+pub type Conn = Connection<[u8; 512]>;
+
 /// Resolves the Wayland socket path and connects to it.
-pub fn connect_wayland<const N: usize>() -> Result<Connection<N>, WireError> {
-  let mut path = StringOnStack::<128>::new();
+pub fn connect_wayland() -> Result<Conn, WireError> {
+  let mut path = String::<128>::new();
   if !resolve_wayland_socket(&mut path) {
     return Err(WireError::InvalidPath);
   }
   let io = Io::connect(path.as_str())?;
-  let conn = Connection::<N>::from_io(io);
+  let conn = Conn::from_io(io);
   Ok(conn)
 }

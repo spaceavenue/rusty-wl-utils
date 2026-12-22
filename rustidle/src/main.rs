@@ -68,7 +68,7 @@ fn run(config_path: &str) -> Result<(), AppError> {
     }
   }
 
-  let mut conn = shared::connect_wayland::<1024>()?;
+  let mut conn = shared::connect_wayland()?;
   let config = Config::load(config_path)?;
   let mut state = State::init(config);
   let registry = {
@@ -85,6 +85,9 @@ fn run(config_path: &str) -> Result<(), AppError> {
   loop {
     // handle everything already buffered before sleeping
     while dispatch_pending(&mut conn, &mut state)? > 0 {}
+
+    // requests are queued, so send them before sleeping or they'd wait for the next wakeup
+    conn.flush()?;
 
     let mut fds = [
       PollFd::new(&conn, PollFlags::IN),

@@ -1,5 +1,6 @@
 use rustix::fd::AsFd;
 use shared::Daemon;
+use shared::env::Conn;
 use shared::io::write_stderr;
 use shared::registry::{RegistryEvent, handle_registry_event};
 use wllib::dispatch::EventHandler;
@@ -12,7 +13,7 @@ use wllib::protocols::wl_registry::WlRegistry;
 use wllib::protocols::zwlr_gamma_control_manager_v1::{Requests as _, ZwlrGammaControlManagerV1};
 use wllib::protocols::zwlr_gamma_control_v1::{Event, Requests as _, ZwlrGammaControlV1};
 use wllib::registry::{GlobalHandler, bind_typed};
-use wllib::transport::{Connection, Ctx};
+use wllib::transport::Ctx;
 use wllib::wire::Message;
 
 use crate::error::AppError;
@@ -114,10 +115,7 @@ impl State {
     }
   }
 
-  pub fn setup_outputs<const N: usize>(
-    &mut self,
-    conn: &mut Connection<N>,
-  ) -> Result<(), AppError> {
+  pub fn setup_outputs(&mut self, conn: &mut Conn) -> Result<(), AppError> {
     if self.global.gamma_manager.is_none() {
       return Err(AppError::MissingGlobal);
     }

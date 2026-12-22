@@ -6,7 +6,7 @@ mod state;
 use core::ffi::{c_char, c_int};
 
 use shared::cli::get_args_iter;
-use shared::error::write_wire_diagnostic;
+use shared::write_wire_diagnostic;
 use shared::io::{write_stderr, write_stdout};
 use state::State;
 use wllib::dispatch::roundtrip;
@@ -28,7 +28,7 @@ fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     return 1;
   }
 
-  let mut conn = match shared::connect_wayland::<1024>() {
+  let mut conn = match shared::connect_wayland() {
     Ok(c) => c,
     Err(e) => {
       write_wire_diagnostic("rust-randr", e);

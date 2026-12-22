@@ -1,4 +1,7 @@
-use shared::fmt_lite::StringOnStack;
+use core::fmt::Write as _;
+
+use shared::env::Conn;
+use shared::fmt_lite::String;
 use shared::io::{write_stderr, write_stdout};
 use wllib::dispatch::EventHandler;
 use wllib::error::WireError;
@@ -8,14 +11,14 @@ use wllib::protocols::wl_registry::WlRegistry;
 use wllib::protocols::zxdg_output_manager_v1::{Requests as _, ZxdgOutputManagerV1};
 use wllib::protocols::zxdg_output_v1::{self, ZxdgOutputV1};
 use wllib::registry::{GlobalHandler, bind_typed};
-use wllib::transport::{Connection, Ctx};
+use wllib::transport::Ctx;
 use wllib::wire::Message;
 
 const MAX_OUTPUTS: usize = 8;
 
 // `wl_output::geometry`'s `transform` arg, decoded from `wayland.xml`'s `wl_output.transform`
 // enum (0-7).
-fn transform_name(t: Transform) -> &'static str {
+fn transform(t: Transform) -> &'static str {
   match t {
     Transform::Normal => "normal",
     Transform::_90 => "90",
@@ -31,7 +34,7 @@ fn transform_name(t: Transform) -> &'static str {
 
 // `wl_output::geometry`'s `subpixel` arg, decoded from `wayland.xml`'s `wl_output.subpixel`
 // enum (0-5).
-fn subpixel_name(s: Subpixel) -> &'static str {
+fn subpixel(s: Subpixel) -> &'static str {
   match s {
     Subpixel::Unknown => "unknown",
     Subpixel::None => "none",
@@ -83,8 +86,8 @@ pub struct Output {
   // this output's zxdg_output_v1 object, `None` if the compositor has no zxdg_output_manager_v1
   // global or `request_xdg_outputs` hasn't run yet.
   pub xdg_output_id: Option<Id<ZxdgOutputV1>>,
-  pub name: StringOnStack<64>,
-  pub desc: StringOnStack<128>,
+  pub name: String<64>,
+  pub desc: String<128>,
   pub geo: Geometry,
   pub mode: Mode,
   pub scale: i32,
@@ -96,8 +99,8 @@ impl Output {
     Self {
       output_id,
       xdg_output_id: None,
-      name: StringOnStack::new(),
-      desc: StringOnStack::new(),
+      name: String::new(),
+      desc: String::new(),
       geo: Geometry::default(),
       mode: Mode::default(),
       scale: 0,
@@ -122,10 +125,7 @@ impl State {
 
   // send `get_xdg_output(new_id, wl_output_id)` for every bound output, once the manager global
   // (if any) is known. called once after `crawl()` returns.
-  pub fn request_xdg_outputs<const N: usize>(
-    &mut self,
-    conn: &mut Connection<N>,
-  ) -> Result<(), WireError> {
+  pub fn request_xdg_outputs(&mut self, conn: &mut Conn) -> Result<(), WireError> {
     let Some(manager_id) = self.global.xdg_output_manager_id else {
       return Ok(());
     };
@@ -215,45 +215,34 @@ impl State {
   fn print_output(out: &Output) {
     let m = &out.mode;
     let g = &out.geo;
-    let mut s = StringOnStack::<512>::new();
-    s.push("Name: ")
-      .push(out.name.as_str())
-      .push("\nDescription: ")
-      .push(out.desc.as_str())
-      .push("\nCurrent Mode: ")
-      .push(m.width)
-      .push("x")
-      .push(m.height)
-      .push("@")
-      .push(m.refresh / 1000)
-      .push("\nPhysical Size: ")
-      .push(g.physical_width)
-      .push("x")
-      .push(g.physical_height)
-      .push("mm")
-      .push("\nPosition: ")
-      .push(g.x)
-      .push(",")
-      .push(g.y);
+    let mut s = String::<512>::new();
+    let _ = write!(
+      &mut s,
+      "Name: {}\nDescription: {}\nCurrent Mode: {}x{}@{}\nPhysical Size: {}x{}mm\nPosition: {},{}\n",
+      out.name.as_str(),
+      out.desc.as_str(),
+      m.width,
+      m.height,
+      m.refresh / 1000,
+      g.physical_width,
+      g.physical_height,
+      g.x,
+      g.y
+    );
     if out.xdg_output_id.is_some() {
-      s.push("\nLogical Position: ")
-        .push(out.logical.x)
-        .push(",")
-        .push(out.logical.y)
-        .push("\nLogical Size: ")
-        .push(out.logical.width)
-        .push("x")
-        .push(out.logical.height);
+      let _ = write!(
+        &mut s,
+        "Logical Position: {},{}\nLogical Size: {}x{}\n",
+        out.logical.x, out.logical.y, out.logical.width, out.logical.height
+      );
     }
-
-    s.push("\nScale: ")
-      .push(out.scale)
-      .push("\nTransform: ")
-      .push(transform_name(g.transform))
-      .push("\nSubpixel: ")
-      .push(subpixel_name(g.subpixel))
-      .push("\n");
-
+    let _ = write!(
+      &mut s,
+      "Scale: {}\nTransform: {}\nSubpixel: {}\n",
+      out.scale,
+      transform(g.transform),
+      subpixel(g.subpixel)
+    );
     write_stdout(s);
   }
 }

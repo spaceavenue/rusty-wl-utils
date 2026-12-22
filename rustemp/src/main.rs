@@ -8,9 +8,9 @@ mod state;
 use core::ffi::{c_char, c_int};
 
 use shared::cli::get_args_iter;
+use shared::env::Conn;
 use shared::io::{write_stderr, write_stdout};
 use state::{Config, State};
-use wllib::transport::Connection;
 
 use crate::error::AppError;
 
@@ -29,8 +29,8 @@ fn bad_value() -> ! {
   shared::exit::die("rustemp: invalid or no value supplied\n")
 }
 
-fn run<const N: usize>(config: Config) -> Result<(), AppError> {
-  shared::daemon_runner(State::init(config), |conn: &mut Connection<N>, state| {
+fn run(config: Config) -> Result<(), AppError> {
+  shared::daemon_runner(State::init(config), |conn: &mut Conn, state| {
     state.setup_outputs(conn)
   })
 }
@@ -114,7 +114,7 @@ fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     bad_value()
   }
 
-  if let Err(e) = run::<1024>(config) {
+  if let Err(e) = run(config) {
     e.write_diagnostic();
     return 1;
   }

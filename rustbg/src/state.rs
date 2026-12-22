@@ -1,5 +1,6 @@
 use rustix::fd::AsFd;
 use shared::Daemon;
+use shared::env::Conn;
 use shared::io::write_stderr;
 use shared::registry::{RegistryEvent, handle_registry_event};
 use wllib::dispatch::EventHandler;
@@ -15,7 +16,7 @@ use wllib::protocols::wl_surface::{Requests as _, WlSurface};
 use wllib::protocols::zwlr_layer_shell_v1::{Layer, Requests as _, ZwlrLayerShellV1};
 use wllib::protocols::zwlr_layer_surface_v1::{Anchor, Event, Requests as _, ZwlrLayerSurfaceV1};
 use wllib::registry::{GlobalHandler, bind_typed};
-use wllib::transport::{Connection, Ctx};
+use wllib::transport::Ctx;
 use wllib::wire::Message;
 
 use crate::error::AppError;
@@ -93,10 +94,7 @@ impl State {
   }
 
   /// Setup layer surfaces for all discovered outputs.
-  pub fn setup_outputs<const N: usize>(
-    &mut self,
-    conn: &mut Connection<N>,
-  ) -> Result<(), AppError> {
+  pub fn setup_outputs(&mut self, conn: &mut Conn) -> Result<(), AppError> {
     let g = &self.global;
     if g.compositor.is_none() || g.shm.is_none() || g.layer_shell.is_none() {
       return Err(AppError::MissingGlobal);
@@ -191,7 +189,7 @@ impl State {
         width,
         height,
       } => (serial, width, height),
-      Event::Closed => return Self::destroy_surface(cx, out).map_err(AppError::from),
+      Event::Closed => return Ok(Self::destroy_surface(cx, out)?),
     };
     let Some(surface) = out.surface.as_mut() else {
       return Ok(());
@@ -255,7 +253,7 @@ impl GlobalHandler for State {
           Some(bind_typed(cx, registry, name, version, WlCompositor::VERSION)?.0);
       }
       "wl_shm" => {
-        self.global.shm = Some(bind_typed::<WlShm>(cx, registry, name, version, WlShm::VERSION)?.0);
+        self.global.shm = Some(bind_typed(cx, registry, name, version, WlShm::VERSION)?.0);
       }
       "zwlr_layer_shell_v1" => {
         self.global.layer_shell =
