@@ -9,7 +9,7 @@ use crate::state::Config;
 
 fn create_memfd(size: usize) -> Result<OwnedFd, AppError> {
   let fd = memfd_create(
-    c"rustemp-memfd",
+    c"smolgamma-memfd",
     MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
   )
   .syserr("memfd")?;

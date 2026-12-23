@@ -15,7 +15,7 @@ use state::{Config, State};
 use crate::error::AppError;
 
 const USAGE: &str = concat!(
-  "Usage: rustemp -t <kelvin> [OPTIONS]\n",
+  "Usage: smolgamma -t <kelvin> [OPTIONS]\n",
   "\n",
   "OPTIONS:",
   "\n",
@@ -35,7 +35,7 @@ const USAGE: &str = concat!(
 );
 
 fn bad_value() -> ! {
-  shared::exit::die("[rustemp]: invalid or no value supplied\n")
+  shared::exit::die("[smolgamma]: invalid or no value supplied\n")
 }
 
 fn run(config: Config) -> Result<(), AppError> {

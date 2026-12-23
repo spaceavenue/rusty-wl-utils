@@ -16,7 +16,7 @@ use crate::error::AppError;
 use crate::state::{Config, State};
 
 const USAGE: &str =
-  "Usage: rustbg [-f | --fill] [-n | --namespace <name>] (-c | --command <cmd> | <image path>)\n";
+  "Usage: smolbg [-f | --fill] [-n | --namespace <name>] (-c | --command <cmd> | <image path>)\n";
 
 fn write_usage() -> c_int {
   write_stderr(USAGE);
@@ -43,17 +43,17 @@ fn main() -> c_int {
       "-f" | "--fill" => config.fill = true,
       "-n" | "--namespace" => {
         let Some(name) = args.next() else {
-          write_stderr("[rustbg] no namespace provided.\n");
+          write_stderr("[smolbg] no namespace provided.\n");
           return write_usage();
         };
         if name.len() > 255 {
-          die("[rustbg] namespace is too long (max 255 bytes).\n");
+          die("[smolbg] namespace is too long (max 255 bytes).\n");
         }
         config.namespace = name;
       }
       "-c" | "--command" => {
         let Some(cmd) = args.next() else {
-          write_stderr("[rustbg] no command provided.\n");
+          write_stderr("[smolbg] no command provided.\n");
           return write_usage();
         };
         config.command = cmd;
@@ -63,12 +63,12 @@ fn main() -> c_int {
   }
 
   if config.image_path.is_empty() && config.command.is_empty() {
-    write_stderr("[rustbg] no image path or command supplied\n");
+    write_stderr("[smolbg] no image path or command supplied\n");
     return write_usage();
   }
 
   if config.command.is_empty() && access(config.image_path, Access::EXISTS).is_err() {
-    write_stderr("[rustbg] cannot open image file.\n");
+    write_stderr("[smolbg] cannot open image file.\n");
     return write_usage();
   }
 

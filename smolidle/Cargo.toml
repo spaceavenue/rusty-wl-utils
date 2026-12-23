@@ -1,5 +1,5 @@
 [package]
-name = "rustidle"
+name = "smolidle"
 version.workspace = true
 edition.workspace = true
 

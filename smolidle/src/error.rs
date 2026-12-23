@@ -22,17 +22,17 @@ pub enum AppError {
 impl AppError {
   pub fn write_diagnostic(self) {
     match self {
-      AppError::Wire(e) => write_wire_diagnostic("[rustidle]", e),
-      AppError::Sys(e) => write_wire_diagnostic("[rustidle]", e.into()),
+      AppError::Wire(e) => write_wire_diagnostic("[smolidle]", e),
+      AppError::Sys(e) => write_wire_diagnostic("[smolidle]", e.into()),
       AppError::MissingGlobal => {
-        write_stderr("[rustidle] compositor lacks wl_seat or ext-idle-notify\n");
+        write_stderr("[smolidle] compositor lacks wl_seat or ext-idle-notify\n");
       }
       AppError::InvalidTimeout => write_stderr("Timeout must be at least 1s\n"),
       AppError::TimeoutTooLarge => write_stderr("Timeout must be at most 4294967s\n"),
       AppError::ConfigTooLarge => {
-        write_stderr("[rustidle] config file too large (max 4095 bytes)\n");
+        write_stderr("[smolidle] config file too large (max 4095 bytes)\n");
       }
-      AppError::TooManyEntries => write_stderr("[rustidle] too many config entries (max 16)\n"),
+      AppError::TooManyEntries => write_stderr("[smolidle] too many config entries (max 16)\n"),
     }
   }
 }

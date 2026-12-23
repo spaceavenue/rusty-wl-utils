@@ -202,7 +202,7 @@ impl GlobalHandler for State {
       }
       "wl_output" => {
         let Some(slot) = self.outputs.iter_mut().find(|out| out.is_none()) else {
-          write_stderr("[rustemp] Maximum outputs limit reached\n");
+          write_stderr("[smolgamma] Maximum outputs limit reached\n");
           return Ok(());
         };
 

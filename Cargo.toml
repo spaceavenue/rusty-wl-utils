@@ -2,7 +2,7 @@ cargo-features = ["panic-immediate-abort"]
 
 [workspace]
 resolver = "2"
-members = ["rustbg", "rustemp", "rustidle", "rust-randr", "shared"]
+members = ["smolbg", "smolgamma", "smolidle", "smolrandr", "shared"]
 
 [workspace.package]
 version = "0.4.1"

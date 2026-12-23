@@ -1,9 +1,10 @@
 [package]
-name = "rustbg"
+name = "smolgamma"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rustix = { workspace = true, features = ["fs", "pipe", "process", "stdio"] }
+libm = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 wllib = { workspace = true, features = ["wlr"] }
 shared = { workspace = true }

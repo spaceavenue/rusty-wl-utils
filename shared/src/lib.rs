@@ -1,4 +1,4 @@
-//! Shared utilities for rusty-wl-utils.
+//! Shared utilities for smolwl.
 
 #![no_std]
 

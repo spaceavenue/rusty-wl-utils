@@ -1,5 +1,5 @@
 [package]
-name = "rust-randr"
+name = "smolrandr"
 version.workspace = true
 edition.workspace = true
 

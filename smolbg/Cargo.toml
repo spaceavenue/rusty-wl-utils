@@ -1,10 +1,9 @@
 [package]
-name = "rustemp"
+name = "smolbg"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-libm = { workspace = true }
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "pipe", "process", "stdio"] }
 wllib = { workspace = true, features = ["wlr"] }
 shared = { workspace = true }

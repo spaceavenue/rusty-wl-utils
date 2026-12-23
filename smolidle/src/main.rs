@@ -36,7 +36,7 @@ extern "C" fn handle_sigusr1(_sig: c_int) {
   }
 }
 
-const USAGE: &str = "Usage: rustidle <config-file>\n";
+const USAGE: &str = "Usage: smolidle <config-file>\n";
 
 fn write_usage() -> c_int {
   write_stderr(USAGE);
@@ -64,7 +64,7 @@ fn run(config_path: &str) -> Result<(), AppError> {
   WAKE_FD.store(wake_tx.as_raw_fd(), Ordering::Relaxed);
   let act = KernelSigaction::new(handle_sigusr1 as *const () as usize, 0);
   if unsafe { sigaction(SIGUSR1, &raw const act, ptr::null_mut()) }.is_err() {
-    die("[rustidle] failed to set action handler\n");
+    die("[smolidle] failed to set action handler\n");
   }
 
   let mut conn = shared::connect_wayland()?;
@@ -124,7 +124,7 @@ fn main() -> c_int {
   };
 
   if access(config_path, Access::EXISTS).is_err() {
-    write_stderr("[rustidle]: failed to open config file.\n");
+    write_stderr("[smolidle]: failed to open config file.\n");
     return 1;
   }
 

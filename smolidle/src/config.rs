@@ -76,7 +76,7 @@ impl Config {
       Fork::Child => {
         // an ignored SIGCHLD survives exec and would break commands that wait on children
         sigdfl(SIGCHLD).syserr("sigaction").map_err(|e| {
-          write_wire_diagnostic("[rustidle]", e);
+          write_wire_diagnostic("[smolidle]", e);
           exit::exit(1);
         });
 

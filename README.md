@@ -1,7 +1,7 @@
 # What
 This is a small collection of rust-based wayland utilities.
 
-## rustbg
+## smolbg
 Sets the wallpaper using the `wlr-layer-shell` protocol. Image loading and decoding is handled by `ffmpeg`, so you need to have it installed on your system.
 
 CLI Options:
@@ -17,16 +17,16 @@ Some notes about `--command <cmd>`:
 - The command must write *only* the raw image data in BGRA pixel format to stdout.
 - The data must be (width * height * 4) bytes large, where width and height are your output's dimensions. Fewer bytes are report an error, larger bytes are **truncated silently** and may cause corrupt output.
 - For convenience, the following tokens work in the command:
-  - `{w}`, `{h}`: width and height of output as seen by `rustbg`.
+  - `{w}`, `{h}`: width and height of output as seen by `smolbg`.
   - `{mode}`: either "fill" or "fit", depending on whether `-f` was provided.
   - `{path}`: the image path supplied to the daemon.
 
 The tokens are substituted at runtime. The resulting command is passed verbatim to `sh -c`. Shell expansions work, and paths with spaces/quotes are allowed.
 
-## rustemp
+## smolgamma
 Setting the color temperature on wayland, using the wlr-gamma-control protocol. Takes only one argument: the color temperature. <- This is a lie btw it can take a lot more but i havent gotten around to adding them here yet.
 
-## rustidle
+## smolidle
 An idle management daemon using the ext-idle-notify-v1 protocol. Reads a config file and parses the entries to create timers.
 
 Config file entry format:
@@ -39,7 +39,7 @@ Notes:
 - `<command>` is passed verbatim to `sh -c`.
 - You can pair a `resume` entry with a `timeout` entry by providing the same time for both.
 
-## rust-randr
+## smolrandr
 A `wlr-randr`-like utility. Just dumps output info.
 
 # Why And How
@@ -55,12 +55,13 @@ I then shifted to removing panic formatting done by Rust  by enabling `panic=imm
 I then took on a major architectural shift. External crates were removed and the binary was converted to
 `#![no_std]`, relying only on corelib and libc and communicating with the server via the wayland socket by hand. The "no alloc, only stack" rule was put in soon after.
 
-The "talk to wayland" end was soon split into [wllib](https://github.com/spaceavenue/wllib/), which allowed me use it for `rustemp` and `rustidle`. It stayed here for some time before being made its own crate. It's a lot more mature now, have a look :)  
+The "talk to wayland" end was soon split into [wllib](https://github.com/spaceavenue/wllib/), which allowed me use it for `smolgamma` and `smolidle`. It stayed here for some time before being made its own crate. It's a lot more mature now, have a look :)  
 
 I introduced `rustix` into `wllib`, and then here. This was done to completely remove `libc` and not link against a C runtime at all. The gaps were filled in with inline assembly.  
 
 Recently, `core::fmt` was allowed back in for convenience. It only adds ~1.5-2.0KiB to the binaries anyway.  
 
+Also recently, the project was renamed to `smolwl`, with each utility sharing the `smol` prefix :3
 
 ## Success?
 
@@ -70,7 +71,7 @@ Well. Here's `btop` showing the three daemons running on my system:
 
 So I would say it was a success :3
 
-`btop` doesn't actually show an accurate measure at sizes these small of course. They actually take up some tens of kilobytes of space. The highest being `rustemp` at ~60KiB
+`btop` doesn't actually show an accurate measure at sizes these small of course. They actually take up some tens of kilobytes of space. The highest being `smolgamma` at ~60KiB
 
 This is a personal project so don't expect stability or the best code quality :P Because it doesn't use stdlib or libc, and `rustix` doesn't cover every syscall, some are handwritten assembly. That said, I *have* been using all four without any issues for quite some time. 
 

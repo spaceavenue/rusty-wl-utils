@@ -42,7 +42,7 @@ pub fn get_image_fd(width: u32, height: u32, config: &Config) -> Result<OwnedFd,
 
   // create an anonymous, in-memory file.
   let fd = memfd_create(
-    c"rustbg-wayland-shm",
+    c"smolbg-wayland-shm",
     MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
   )
   .syserr("memfd_create")?;
@@ -79,14 +79,14 @@ fn exec_and_read(cmd: &UnsizedString, out: BorrowedFd<'_>, size: usize) -> Resul
     Fork::Child => {
       drop(read_fd);
       stdio::dup2_stdout(&write_fd).syserr("dup2").map_err(|e| {
-        write_wire_diagnostic("[rustbg]", e);
+        write_wire_diagnostic("[smolbg]", e);
         exit::exit(1)
       });
       drop(write_fd);
 
       // restore default SIGPIPE handler before exec
       sigdfl(SIGPIPE).syserr("sigaction").map_err(|e| {
-        write_wire_diagnostic("[rustbg]", e);
+        write_wire_diagnostic("[smolbg]", e);
         exit::exit(1)
       });
 

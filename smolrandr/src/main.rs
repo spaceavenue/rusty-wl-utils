@@ -17,13 +17,13 @@ use wllib::registry::crawl;
 fn main() -> c_int {
   let mut args = args().peekable();
   if args.peek().is_some() {
-    die("[rust-randr]: takes no arguments\n");
+    die("[smolrandr]: takes no arguments\n");
   }
 
   let mut conn = match shared::connect_wayland() {
     Ok(c) => c,
     Err(e) => {
-      write_wire_diagnostic("[rust-randr]", e);
+      write_wire_diagnostic("[smolrandr]", e);
       return 1;
     }
   };
@@ -37,16 +37,16 @@ fn main() -> c_int {
     crawl(&mut conn, registry, &mut state)
   });
   if let Err(e) = crawled {
-    write_wire_diagnostic("[rust-randr]", e);
+    write_wire_diagnostic("[smolrandr]", e);
     return 1;
   }
   if let Err(e) = state.request_xdg_outputs(&mut conn) {
-    write_wire_diagnostic("[rust-randr]", e);
+    write_wire_diagnostic("[smolrandr]", e);
     return 1;
   }
 
   if let Err(e) = roundtrip(&mut conn, &mut state) {
-    write_wire_diagnostic("[rust-randr]", e);
+    write_wire_diagnostic("[smolrandr]", e);
     return 1;
   };
   state.print_all();

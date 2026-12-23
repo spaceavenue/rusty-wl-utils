@@ -15,11 +15,11 @@ impl AppError {
   pub fn write_diagnostic(self) {
     match self {
       AppError::MissingGlobal => {
-        write_stderr("[rustemp] compositor does not support wlr-gamma-control\n");
+        write_stderr("[smolgamma] compositor does not support wlr-gamma-control\n");
       }
-      AppError::Wire(e) => write_wire_diagnostic("[rustemp]", e),
+      AppError::Wire(e) => write_wire_diagnostic("[smolgamma]", e),
       AppError::GammaControlFailed => {
-        write_stderr("[rustemp] gamma control failed (is another gamma client already running?)\n");
+        write_stderr("[smolgamma] gamma control failed (is another gamma client already running?)\n");
       }
     }
   }

@@ -76,42 +76,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-randr"
-version = "0.4.1"
-dependencies = [
- "shared",
- "wllib",
-]
-
-[[package]]
-name = "rustbg"
-version = "0.4.1"
-dependencies = [
- "rustix",
- "shared",
- "wllib",
-]
-
-[[package]]
-name = "rustemp"
-version = "0.4.1"
-dependencies = [
- "libm",
- "rustix",
- "shared",
- "wllib",
-]
-
-[[package]]
-name = "rustidle"
-version = "0.4.1"
-dependencies = [
- "rustix",
- "shared",
- "wllib",
-]
-
-[[package]]
 name = "rustix"
 version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -129,6 +93,42 @@ name = "shared"
 version = "0.4.1"
 dependencies = [
  "rustix",
+ "wllib",
+]
+
+[[package]]
+name = "smolbg"
+version = "0.4.1"
+dependencies = [
+ "rustix",
+ "shared",
+ "wllib",
+]
+
+[[package]]
+name = "smolgamma"
+version = "0.4.1"
+dependencies = [
+ "libm",
+ "rustix",
+ "shared",
+ "wllib",
+]
+
+[[package]]
+name = "smolidle"
+version = "0.4.1"
+dependencies = [
+ "rustix",
+ "shared",
+ "wllib",
+]
+
+[[package]]
+name = "smolrandr"
+version = "0.4.1"
+dependencies = [
+ "shared",
  "wllib",
 ]
 
